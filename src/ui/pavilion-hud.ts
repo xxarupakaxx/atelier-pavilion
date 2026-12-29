@@ -10,27 +10,30 @@ export interface HudCallbacks {
 }
 
 const ZONE_LABELS: Record<ZoneId, string> = {
+  prism: "00 PRISM ARUPAKA",
   hall: "MAIN HALL",
-  ocean: "01 · DIVE TO BLUE",
-  surge: "02 · 32K SURGE",
-  afterglow: "03 · AFTERGLOW",
-  lightroom: "04 · LIGHT ROOM",
+  ocean: "01 DIVE TO BLUE",
+  surge: "02 32K SURGE",
+  afterglow: "03 AFTERGLOW",
+  lightroom: "04 LIGHT ROOM",
 };
 
 export class PavilionHud {
   private readonly root: HTMLElement;
   private readonly cb: HudCallbacks;
 
-  private readonly zonePill: HTMLElement;
-  private readonly hallBtn: HTMLButtonElement;
-  private readonly mapBtn: HTMLButtonElement;
-  private readonly soundBtn: HTMLButtonElement;
+  private readonly zoneLabel: HTMLElement;
+  private readonly hallLink: HTMLButtonElement;
+  private readonly mapLink: HTMLButtonElement;
+  private readonly soundLink: HTMLButtonElement;
 
-  private readonly portalLayer: HTMLElement;
-  private readonly portalCards: HTMLButtonElement[] = [];
+  private readonly prismHud: HTMLElement;
+  private readonly prismPctEl: HTMLElement;
+  private readonly prismFillEl: HTMLElement;
+  private readonly prismPromptEl: HTMLElement;
+  private readonly prismEnterBtn: HTMLButtonElement;
 
   private readonly hallGuide: HTMLElement;
-  private readonly oceanTag: HTMLElement;
   private readonly oceanHint: HTMLElement;
   private readonly surgeHud: HTMLElement;
   private readonly surgeScoreEl: HTMLElement;
@@ -40,7 +43,7 @@ export class PavilionHud {
   private readonly lightroomHud: HTMLElement;
   private readonly lightroomRightLabel: HTMLElement;
   private readonly lightroomToggleBtn: HTMLButtonElement;
-  private readonly lightroomSplitLine: HTMLElement;
+  private readonly lightroomSplitMarker: HTMLElement;
 
   private readonly mapModal: HTMLElement;
   private readonly mapZoneButtons = new Map<ZoneId, HTMLButtonElement>();
@@ -52,74 +55,64 @@ export class PavilionHud {
 
     this.root.innerHTML = `
       <header class="hud-topbar">
-        <div class="brand-cluster">
-          <span class="brand-title">${CREATOR_INFO.pavilionTitle}</span>
-          <span class="brand-sep" aria-hidden="true">·</span>
-          <span class="zone-pill" data-role="zone-pill">MAIN HALL</span>
+        <div class="hud-brand">
+          <span class="brand-name">YOSHIKI ATELIER</span>
+          <span class="hud-sep" aria-hidden="true">/</span>
+          <span class="zone-name" data-role="zone-label">00 PRISM ARUPAKA</span>
         </div>
-        <nav class="hud-actions" aria-label="Pavilion controls">
-          <button type="button" class="hud-btn hud-btn-primary" data-role="btn-hall" hidden>
-            HALL <kbd>ESC</kbd>
-          </button>
-          <button type="button" class="hud-btn" data-role="btn-map" aria-expanded="false">
-            MAP / INFO <kbd>I</kbd>
-          </button>
-          <button type="button" class="hud-btn" data-role="btn-sound" aria-pressed="false">
-            SOUND <kbd>M</kbd>
-          </button>
+        <nav class="hud-nav" aria-label="Pavilion navigation">
+          <button type="button" class="nav-link" data-role="btn-hall">ENTER HALL</button>
+          <button type="button" class="nav-link" data-role="btn-map" aria-expanded="false">MAP</button>
+          <button type="button" class="nav-link" data-role="btn-sound" aria-pressed="false">SOUND</button>
         </nav>
       </header>
 
-      <div class="portal-layer" data-role="portal-layer" aria-label="Exhibition portals"></div>
-
-      <div class="hall-guide" data-role="hall-guide">
-        <span>WASD / DRAG TO LOOK</span>
-        <span class="guide-dot" aria-hidden="true">·</span>
-        <span>CLICK PORTAL TO ENTER</span>
+      <div class="prism-hud" data-role="prism-hud" hidden>
+        <div class="prism-status">
+          <span class="prism-k">RGB ALIGNMENT</span>
+          <span class="prism-v" data-role="prism-pct">0%</span>
+        </div>
+        <div class="prism-hairline" aria-hidden="true">
+          <div class="prism-hairline-fill" data-role="prism-fill"></div>
+        </div>
+        <div class="prism-prompt" data-role="prism-prompt">DRAG OR ←→↑↓ TO ALIGN RGB LAYERS</div>
+        <button type="button" class="prism-enter-link" data-role="prism-enter" hidden>
+          ARUPAKA ALIGNED · ENTER MAIN HALL ↗
+        </button>
       </div>
 
-      <div class="ocean-specimen-tag" data-role="ocean-tag" hidden>
-        <div class="specimen-dot" aria-hidden="true"></div>
-        <div class="specimen-body">
-          <div class="specimen-title">GREEN SEA TURTLE · <em>Chelonia mydas</em></div>
-          <div class="specimen-meta">DEPTH 18M · 32,768 BIOLUMINESCENT PLANKTON</div>
-        </div>
+      <div class="hall-guide" data-role="hall-guide" hidden>
+        ↑↓←→ WALK · DRAG LOOK · WALK INTO PORTAL
       </div>
 
       <div class="exhibit-whisper" data-role="ocean-hint" hidden>
-        MOVE POINTER TO GUIDE LIGHT · CLICK TURTLE FOR CAUSTIC RIPPLE
+        ↑↓←→ SWIM · DRAG LOOK · CLICK FOR CAUSTIC RIPPLE
       </div>
 
       <div class="surge-hud" data-role="surge-hud" hidden>
-        <div class="surge-metrics">
-          <div class="surge-metric">
-            <span class="surge-k">SCORE</span>
-            <span class="surge-v" data-role="surge-score">0</span>
-          </div>
-          <div class="surge-metric">
-            <span class="surge-k">COMBO</span>
-            <span class="surge-v" data-role="surge-combo">×0</span>
-          </div>
-          <div class="surge-metric surge-od">
+        <div class="surge-row">
+          <span class="surge-item"><span class="surge-k">SCORE</span> <span class="surge-v" data-role="surge-score">0</span></span>
+          <span class="hud-sep" aria-hidden="true">·</span>
+          <span class="surge-item"><span class="surge-k">COMBO</span> <span class="surge-v" data-role="surge-combo">×0</span></span>
+          <span class="hud-sep" aria-hidden="true">·</span>
+          <span class="surge-item surge-od">
             <span class="surge-k">OVERDRIVE</span>
-            <div class="surge-bar"><div class="surge-bar-fill" data-role="surge-bar-fill"></div></div>
-          </div>
+            <span class="surge-bar"><span class="surge-bar-fill" data-role="surge-bar-fill"></span></span>
+          </span>
         </div>
-        <div class="surge-sub">MOVE TO VORTEX · CLICK / SPACE TO PULSE</div>
+        <div class="surge-sub">MOVE TO VORTEX · CLICK OR SPACE TO PULSE</div>
       </div>
 
       <div class="exhibit-whisper" data-role="afterglow-hint" hidden>
-        03 · AFTERGLOW — CLICK SKY OR WATER FOR OPTICAL SHOCKWAVE
+        CLICK SKY OR OCEAN FOR OPTICAL WAVE
       </div>
 
       <div class="lightroom-hud" data-role="lightroom-hud" hidden>
-        <div class="lr-split-handle" data-role="lr-split-line" aria-hidden="true">
-          <span class="lr-handle-knob">↔</span>
-        </div>
+        <div class="lr-split-marker" data-role="lr-split-marker" aria-hidden="true">‹ ›</div>
         <div class="lr-labels">
-          <span class="lr-badge lr-badge-left">RAW AR</span>
-          <button type="button" class="lr-toggle-btn" data-role="lr-toggle">2550K NIGHT · PRESS L</button>
-          <span class="lr-badge lr-badge-right" data-role="lr-right-label">VGPU RELIGHT · 2550K</span>
+          <span class="lr-text">RAW AR</span>
+          <button type="button" class="nav-link lr-toggle-link" data-role="lr-toggle">2550K NIGHT [L]</button>
+          <span class="lr-text" data-role="lr-right-label">VGPU RELIGHT · 2550K</span>
         </div>
       </div>
 
@@ -131,58 +124,64 @@ export class PavilionHud {
               <div class="map-kicker">ARCHITECTURAL FLOOR PLAN &amp; PROFILE</div>
               <h1 class="map-heading">${CREATOR_INFO.pavilionTitle}</h1>
             </div>
-            <button type="button" class="map-close-btn" data-role="map-close">CLOSE <kbd>ESC</kbd></button>
+            <button type="button" class="map-close-link" data-role="map-close">CLOSE [ESC]</button>
           </div>
 
           <div class="map-grid">
             <section class="map-plan-card" aria-label="Interactive Floor Map">
-              <div class="map-card-label">PAVILION FLOOR MAP — SELECT ZONE TO TELEPORT</div>
-              <svg class="floor-svg" viewBox="0 0 460 270" role="img" aria-label="Pavilion architectural floor plan">
+              <div class="map-card-label">PAVILION FLOOR MAP — SELECT ZONE TO ENTER</div>
+              <svg class="floor-svg" viewBox="0 0 480 286" role="img" aria-label="Pavilion architectural floor plan">
                 <defs>
                   <linearGradient id="hallGrad" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stop-color="#e2e8f0" stop-opacity="0.22" />
-                    <stop offset="100%" stop-color="#94a3b8" stop-opacity="0.06" />
+                    <stop offset="0%" stop-color="#e2e8f0" stop-opacity="0.20" />
+                    <stop offset="100%" stop-color="#94a3b8" stop-opacity="0.05" />
                   </linearGradient>
                 </defs>
-                <path d="M 48 165 A 182 145 0 0 1 412 165 L 380 236 L 80 236 Z" fill="url(#hallGrad)" stroke="rgba(226,232,240,0.34)" stroke-width="1.5" />
-                <ellipse cx="230" cy="175" rx="64" ry="30" fill="none" stroke="rgba(226,232,240,0.22)" stroke-dasharray="4 4" />
-                <line x1="230" y1="186" x2="96" y2="106" stroke="rgba(34,211,238,0.38)" stroke-width="1.2" />
-                <line x1="230" y1="186" x2="178" y2="62" stroke="rgba(56,189,248,0.38)" stroke-width="1.2" />
-                <line x1="230" y1="186" x2="282" y2="62" stroke="rgba(245,158,11,0.38)" stroke-width="1.2" />
-                <line x1="230" y1="186" x2="364" y2="106" stroke="rgba(251,146,60,0.38)" stroke-width="1.2" />
+                <circle cx="240" cy="176" r="102" fill="url(#hallGrad)" stroke="rgba(226,232,240,0.28)" stroke-width="1.2" />
+                <circle cx="240" cy="176" r="46" fill="none" stroke="rgba(226,232,240,0.20)" stroke-dasharray="3 4" />
+                <line x1="240" y1="176" x2="72" y2="132" stroke="rgba(163,230,53,0.42)" stroke-width="1.1" />
+                <line x1="240" y1="176" x2="140" y2="66" stroke="rgba(34,211,238,0.42)" stroke-width="1.1" />
+                <line x1="240" y1="176" x2="240" y2="44" stroke="rgba(56,189,248,0.42)" stroke-width="1.1" />
+                <line x1="240" y1="176" x2="340" y2="66" stroke="rgba(245,158,11,0.42)" stroke-width="1.1" />
+                <line x1="240" y1="176" x2="408" y2="132" stroke="rgba(251,146,60,0.42)" stroke-width="1.1" />
 
+                <g class="svg-zone" data-svg-zone="prism" tabindex="0">
+                  <rect x="14" y="108" width="110" height="44" rx="4" fill="rgba(77,124,15,0.34)" stroke="#a3e635" stroke-width="1.3" />
+                  <text x="69" y="127" text-anchor="middle" fill="#f8fafc" font-size="9.5" font-weight="600">00 PRISM ARUPAKA</text>
+                  <text x="69" y="142" text-anchor="middle" fill="#d9f99d" font-size="8">RGB ICON SCULPTURE</text>
+                </g>
                 <g class="svg-zone" data-svg-zone="ocean" tabindex="0">
-                  <rect x="34" y="76" width="106" height="48" rx="8" fill="rgba(14,116,144,0.36)" stroke="#22d3ee" stroke-width="1.4" />
-                  <text x="87" y="96" text-anchor="middle" fill="#f8fafc" font-size="10" font-weight="600">01 DIVE TO BLUE</text>
-                  <text x="87" y="112" text-anchor="middle" fill="#bae6fd" font-size="8.5">SEA TURTLES · 32K</text>
+                  <rect x="86" y="42" width="104" height="44" rx="4" fill="rgba(14,116,144,0.36)" stroke="#22d3ee" stroke-width="1.3" />
+                  <text x="138" y="61" text-anchor="middle" fill="#f8fafc" font-size="9.5" font-weight="600">01 DIVE TO BLUE</text>
+                  <text x="138" y="76" text-anchor="middle" fill="#bae6fd" font-size="8">OCEAN ECOSYSTEM</text>
                 </g>
                 <g class="svg-zone" data-svg-zone="surge" tabindex="0">
-                  <rect x="122" y="22" width="102" height="48" rx="8" fill="rgba(2,132,199,0.34)" stroke="#38bdf8" stroke-width="1.4" />
-                  <text x="173" y="42" text-anchor="middle" fill="#f8fafc" font-size="10" font-weight="600">02 32K SURGE</text>
-                  <text x="173" y="58" text-anchor="middle" fill="#bae6fd" font-size="8.5">SHATTER ARENA</text>
+                  <rect x="192" y="16" width="96" height="44" rx="4" fill="rgba(2,132,199,0.34)" stroke="#38bdf8" stroke-width="1.3" />
+                  <text x="240" y="35" text-anchor="middle" fill="#f8fafc" font-size="9.5" font-weight="600">02 32K SURGE</text>
+                  <text x="240" y="50" text-anchor="middle" fill="#bae6fd" font-size="8">SHATTER ARENA</text>
                 </g>
                 <g class="svg-zone" data-svg-zone="afterglow" tabindex="0">
-                  <rect x="236" y="22" width="102" height="48" rx="8" fill="rgba(180,83,9,0.34)" stroke="#f59e0b" stroke-width="1.4" />
-                  <text x="287" y="42" text-anchor="middle" fill="#f8fafc" font-size="10" font-weight="600">03 AFTERGLOW</text>
-                  <text x="287" y="58" text-anchor="middle" fill="#fde68a" font-size="8.5">TWILIGHT THEATER</text>
+                  <rect x="290" y="42" width="104" height="44" rx="4" fill="rgba(180,83,9,0.34)" stroke="#f59e0b" stroke-width="1.3" />
+                  <text x="342" y="61" text-anchor="middle" fill="#f8fafc" font-size="9.5" font-weight="600">03 AFTERGLOW</text>
+                  <text x="342" y="76" text-anchor="middle" fill="#fde68a" font-size="8">TWILIGHT THEATER</text>
                 </g>
                 <g class="svg-zone" data-svg-zone="lightroom" tabindex="0">
-                  <rect x="320" y="76" width="106" height="48" rx="8" fill="rgba(194,65,12,0.34)" stroke="#fb923c" stroke-width="1.4" />
-                  <text x="373" y="96" text-anchor="middle" fill="#f8fafc" font-size="10" font-weight="600">04 LIGHT ROOM</text>
-                  <text x="373" y="112" text-anchor="middle" fill="#fed7aa" font-size="8.5">SDF RELIGHTING</text>
+                  <rect x="356" y="108" width="110" height="44" rx="4" fill="rgba(194,65,12,0.34)" stroke="#fb923c" stroke-width="1.3" />
+                  <text x="411" y="127" text-anchor="middle" fill="#f8fafc" font-size="9.5" font-weight="600">04 LIGHT ROOM</text>
+                  <text x="411" y="142" text-anchor="middle" fill="#fed7aa" font-size="8">SDF RELIGHTING</text>
                 </g>
                 <g class="svg-zone" data-svg-zone="hall" tabindex="0">
-                  <rect x="170" y="168" width="120" height="44" rx="22" fill="rgba(248,250,252,0.16)" stroke="#f8fafc" stroke-width="1.4" />
-                  <text x="230" y="187" text-anchor="middle" fill="#f8fafc" font-size="10" font-weight="700">MAIN HALL</text>
-                  <text x="230" y="201" text-anchor="middle" fill="#cbd5e1" font-size="8.5">ATRIUM FOYER</text>
+                  <rect x="180" y="162" width="120" height="42" rx="4" fill="rgba(248,250,252,0.14)" stroke="#f8fafc" stroke-width="1.3" />
+                  <text x="240" y="180" text-anchor="middle" fill="#f8fafc" font-size="10" font-weight="700">MAIN HALL</text>
+                  <text x="240" y="194" text-anchor="middle" fill="#cbd5e1" font-size="8">WALKABLE ATRIUM</text>
                 </g>
               </svg>
 
               <div class="map-zone-list">
                 <button type="button" class="map-zone-btn" data-map-zone="hall">
-                  <span class="mzb-code">00</span>
+                  <span class="mzb-code">ATRIUM</span>
                   <span class="mzb-name">MAIN HALL</span>
-                  <span class="mzb-sub">Atrium Foyer</span>
+                  <span class="mzb-sub">1st-Person Museum Walk</span>
                 </button>
                 ${PORTAL_ZONES.map(
                   (z) => `
@@ -226,7 +225,7 @@ export class PavilionHud {
 
               <div class="tech-footnote">
                 <div>ENGINE: vgpu@0.7.1 · Pure WGSL 3D SDF &amp; 32,768 Compute Particles</div>
-                <div>ZERO EXTERNAL MESHES · ZERO IMAGES · NON-SCROLLING SPATIAL PAVILION</div>
+                <div>ZERO EXTERNAL MESHES · ZERO FLOATING CHROME · WALKABLE SPATIAL PAVILION</div>
               </div>
             </section>
           </div>
@@ -234,14 +233,18 @@ export class PavilionHud {
       </div>
     `;
 
-    this.zonePill = this.q("[data-role='zone-pill']");
-    this.hallBtn = this.q<HTMLButtonElement>("[data-role='btn-hall']");
-    this.mapBtn = this.q<HTMLButtonElement>("[data-role='btn-map']");
-    this.soundBtn = this.q<HTMLButtonElement>("[data-role='btn-sound']");
+    this.zoneLabel = this.q("[data-role='zone-label']");
+    this.hallLink = this.q<HTMLButtonElement>("[data-role='btn-hall']");
+    this.mapLink = this.q<HTMLButtonElement>("[data-role='btn-map']");
+    this.soundLink = this.q<HTMLButtonElement>("[data-role='btn-sound']");
 
-    this.portalLayer = this.q("[data-role='portal-layer']");
+    this.prismHud = this.q("[data-role='prism-hud']");
+    this.prismPctEl = this.q("[data-role='prism-pct']");
+    this.prismFillEl = this.q("[data-role='prism-fill']");
+    this.prismPromptEl = this.q("[data-role='prism-prompt']");
+    this.prismEnterBtn = this.q<HTMLButtonElement>("[data-role='prism-enter']");
+
     this.hallGuide = this.q("[data-role='hall-guide']");
-    this.oceanTag = this.q("[data-role='ocean-tag']");
     this.oceanHint = this.q("[data-role='ocean-hint']");
     this.surgeHud = this.q("[data-role='surge-hud']");
     this.surgeScoreEl = this.q("[data-role='surge-score']");
@@ -251,42 +254,22 @@ export class PavilionHud {
     this.lightroomHud = this.q("[data-role='lightroom-hud']");
     this.lightroomRightLabel = this.q("[data-role='lr-right-label']");
     this.lightroomToggleBtn = this.q<HTMLButtonElement>("[data-role='lr-toggle']");
-    this.lightroomSplitLine = this.q("[data-role='lr-split-line']");
+    this.lightroomSplitMarker = this.q("[data-role='lr-split-marker']");
     this.mapModal = this.q("[data-role='map-modal']");
 
-    // Create 4 projected 3D portal cards in MAIN HALL
-    for (const z of PORTAL_ZONES) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "portal-card";
-      btn.dataset.portal = z.id;
-      btn.innerHTML = `
-        <span class="portal-plate">
-          <span class="portal-code" style="background:${z.accent}"></span>
-          <span class="portal-text">
-            <span class="portal-title">${z.code} · ${z.title}</span>
-            <span class="portal-sub">${z.subtitle}</span>
-          </span>
-          <span class="portal-enter">ENTER ↗</span>
-        </span>
-      `;
-      btn.addEventListener("click", (ev) => {
-        ev.stopPropagation();
-        this.cb.onEnterZone(z.id);
-      });
-      this.portalLayer.appendChild(btn);
-      this.portalCards.push(btn);
-    }
-
-    this.hallBtn.addEventListener("click", (ev) => {
+    this.hallLink.addEventListener("click", (ev) => {
       ev.stopPropagation();
       this.cb.onReturnHall();
     });
-    this.mapBtn.addEventListener("click", (ev) => {
+    this.prismEnterBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      this.cb.onReturnHall();
+    });
+    this.mapLink.addEventListener("click", (ev) => {
       ev.stopPropagation();
       this.cb.onToggleMap();
     });
-    this.soundBtn.addEventListener("click", (ev) => {
+    this.soundLink.addEventListener("click", (ev) => {
       ev.stopPropagation();
       this.cb.onToggleSound();
     });
@@ -303,8 +286,7 @@ export class PavilionHud {
       this.cb.onToggleMap();
     });
 
-    // Wire floor map buttons & SVG rooms
-    const allZones: ZoneId[] = ["hall", "ocean", "surge", "afterglow", "lightroom"];
+    const allZones: ZoneId[] = ["hall", "prism", "ocean", "surge", "afterglow", "lightroom"];
     for (const zid of allZones) {
       const btn = this.root.querySelector<HTMLButtonElement>(`[data-map-zone="${zid}"]`);
       if (btn) {
@@ -342,60 +324,56 @@ export class PavilionHud {
   }
 
   update(snap: PavilionSnapshot): void {
-    // Theme & shatter suppression
     const isLight = snap.lightMode > 0.5 && !snap.mapOpen;
     this.root.dataset.theme = isLight ? "light" : "dark";
     this.root.dataset.shattering = snap.isShattering ? "true" : "false";
 
-    this.zonePill.textContent = ZONE_LABELS[snap.activeZone];
-    this.hallBtn.hidden = snap.activeZone === "hall" && snap.pendingZone === null;
-    this.mapBtn.setAttribute("aria-expanded", snap.mapOpen ? "true" : "false");
-    this.soundBtn.setAttribute("aria-pressed", snap.soundEnabled ? "true" : "false");
-    this.soundBtn.innerHTML = snap.soundEnabled
-      ? 'SOUND ON <kbd>M</kbd>'
-      : 'SOUND <kbd>M</kbd>';
+    this.zoneLabel.textContent = ZONE_LABELS[snap.activeZone];
 
-    // Projected 3D Hall Portals
-    const showPortals =
+    const showHallLink = snap.activeZone !== "hall" || snap.pendingZone !== null;
+    this.hallLink.hidden = !showHallLink;
+    this.hallLink.textContent = snap.activeZone === "prism" ? "ENTER HALL" : "HALL";
+
+    this.mapLink.setAttribute("aria-expanded", snap.mapOpen ? "true" : "false");
+    this.soundLink.setAttribute("aria-pressed", snap.soundEnabled ? "true" : "false");
+    this.soundLink.textContent = snap.soundEnabled ? "SOUND ON" : "SOUND";
+
+    // ZONE 00: PRISM ARUPAKA minimal hairline telemetry
+    const inPrism = snap.activeZone === "prism" && snap.prismWeight > 0.65 && !snap.mapOpen;
+    this.prismHud.hidden = !inPrism;
+    if (inPrism) {
+      const pct = Math.round(snap.prismAlign * 100);
+      this.prismPctEl.textContent = `${pct}%`;
+      this.prismFillEl.style.width = `${pct}%`;
+      this.prismHud.dataset.aligned = snap.prismAligned ? "true" : "false";
+      this.prismPromptEl.hidden = snap.prismAligned;
+      this.prismEnterBtn.hidden = !snap.prismAligned;
+    }
+
+    // MAIN HALL: zero portal HTML cards! Only a whisper-light walking hint at bottom edge
+    const inHall =
       snap.activeZone === "hall" &&
       snap.pendingZone === null &&
       !snap.mapOpen &&
-      snap.projectedPortals.length === 4;
-    this.portalLayer.hidden = !showPortals;
-    this.hallGuide.hidden = !showPortals;
-
-    if (showPortals) {
-      for (let i = 0; i < 4; i += 1) {
-        const proj = snap.projectedPortals[i];
-        const card = this.portalCards[i];
-        if (!proj.visible) {
-          card.hidden = true;
-          continue;
-        }
-        card.hidden = false;
-        card.dataset.hovered = proj.hovered ? "true" : "false";
-        // Anchor the crisp dark museum plaque cleanly beneath each portal plinth
-        // with clear breathing room between all 4 plaques and zero obstruction of live previews!
-        const leftPct = proj.x * 100;
-        const topPx = proj.y * window.innerHeight + proj.heightPx * 0.56;
-        card.style.left = `${leftPct.toFixed(2)}%`;
-        card.style.top = `${Math.min(window.innerHeight - 92, topPx).toFixed(1)}px`;
-      }
+      snap.zoneWeights0[0] > 0.7;
+    this.hallGuide.hidden = !inHall;
+    if (inHall) {
+      this.hallGuide.dataset.dimmed = snap.hasWalkedInHall ? "true" : "false";
     }
 
-    // ZONE 01: DIVE TO BLUE
-    const inOcean = snap.activeZone === "ocean" && snap.zoneWeights0[1] > 0.7 && !snap.mapOpen;
-    this.oceanHint.hidden = !inOcean;
-    this.oceanTag.hidden = !snap.specimenTag.visible;
-    if (snap.specimenTag.visible) {
-      this.oceanTag.style.left = `${(snap.specimenTag.x * 100).toFixed(1)}%`;
-      this.oceanTag.style.top = `${(snap.specimenTag.y * 100).toFixed(1)}%`;
-      this.oceanTag.style.opacity = snap.specimenTag.opacity.toFixed(3);
-    }
+    // ZONE 01: DIVE TO BLUE (zero floating turtle card!)
+    this.oceanHint.hidden = !(
+      snap.activeZone === "ocean" &&
+      snap.zoneWeights0[1] > 0.7 &&
+      !snap.mapOpen
+    );
 
-    // ZONE 02: 32K SURGE
+    // ZONE 02: 32K SURGE frameless numeric telemetry
     const inSurge =
-      snap.activeZone === "surge" && !snap.isShattering && snap.zoneWeights0[2] > 0.7 && !snap.mapOpen;
+      snap.activeZone === "surge" &&
+      !snap.isShattering &&
+      snap.zoneWeights0[2] > 0.7 &&
+      !snap.mapOpen;
     this.surgeHud.hidden = !inSurge;
     if (inSurge) {
       this.surgeScoreEl.textContent = snap.surgeScore.toLocaleString("en-US");
@@ -405,22 +383,24 @@ export class PavilionHud {
     }
 
     // ZONE 03: AFTERGLOW
-    this.afterglowHint.hidden =
-      !(snap.activeZone === "afterglow" && snap.zoneWeights0[3] > 0.7 && !snap.mapOpen);
+    this.afterglowHint.hidden = !(
+      snap.activeZone === "afterglow" &&
+      snap.zoneWeights0[3] > 0.7 &&
+      !snap.mapOpen
+    );
 
-    // ZONE 04: LIGHT ROOM
+    // ZONE 04: LIGHT ROOM frameless hairline comparison labels
     const inLightRoom =
       snap.activeZone === "lightroom" && snap.zoneWeights1[0] > 0.7 && !snap.mapOpen;
     this.lightroomHud.hidden = !inLightRoom;
     if (inLightRoom) {
-      const pct = (snap.roomSplitX * 100).toFixed(2);
-      this.lightroomSplitLine.style.left = `${pct}%`;
+      this.lightroomSplitMarker.style.left = `${(snap.roomSplitX * 100).toFixed(2)}%`;
       this.lightroomRightLabel.textContent = snap.roomNightTarget
         ? "VGPU RELIGHT · 2550K"
         : "VGPU RELIGHT · DAYLIGHT";
       this.lightroomToggleBtn.textContent = snap.roomNightTarget
-        ? "2550K NIGHT · PRESS L"
-        : "DAYLIGHT · PRESS L";
+        ? "2550K NIGHT [L]"
+        : "DAYLIGHT [L]";
     }
 
     // MAP / INFO Modal

@@ -214,6 +214,13 @@ export class PavilionGpuEngine {
 
       const [wHall, wOcean, wSurge, wAfterglow] = snap.zoneWeights0;
       const [wLightRoom, shatter, hoverIdx, overdrive] = snap.zoneWeights1;
+      const wPrism = snap.prismWeight;
+      const prismVec: [number, number, number, number] = [
+        wPrism,
+        snap.prismYaw,
+        snap.prismPitch,
+        snap.prismAlign,
+      ];
 
       // 1. Update 32,768-particle Compute Shader
       this.simCompute.set({
@@ -221,7 +228,8 @@ export class PavilionGpuEngine {
         u: {
           time_dt_speed_aspect: [snap.time, snap.dt, snap.speed, aspect],
           zoneWeights0: [wHall, wOcean, wSurge, wAfterglow],
-          zoneWeights1: [wLightRoom, shatter, overdrive, 0.0],
+          zoneWeights1: [wLightRoom, shatter, overdrive, wPrism],
+          prismParams: prismVec,
           pointer: [ptrWorldX, ptrWorldY, ptrWorldVx, ptrWorldVy],
           pulse0: toWorldPulse(snap.pulses[0]),
           pulse1: toWorldPulse(snap.pulses[1]),
@@ -242,6 +250,7 @@ export class PavilionGpuEngine {
           camPitch_roomMood_splitX_unused: [snap.camPitch, snap.roomMood, snap.roomSplitX, 0.0],
           zoneWeights0: [wHall, wOcean, wSurge, wAfterglow],
           zoneWeights1: [wLightRoom, shatter, hoverIdx, overdrive],
+          prismParams: prismVec,
           pointer: [snap.pointerX, snap.pointerY, snap.pointerVx, snap.pointerVy],
           pulse0: [snap.pulses[0].x, snap.pulses[0].y, snap.pulses[0].radius, snap.pulses[0].force],
           pulse1: [snap.pulses[1].x, snap.pulses[1].y, snap.pulses[1].radius, snap.pulses[1].force],
@@ -261,16 +270,18 @@ export class PavilionGpuEngine {
           time_aspect_fov_speed: [snap.time, aspect, snap.fov, snap.speed],
           zoneWeights0: [wHall, wOcean, wSurge, wAfterglow],
           zoneWeights1: [wLightRoom, shatter, overdrive, 0.0],
+          prismParams: prismVec,
           pointer: [ptrWorldX, ptrWorldY, ptrWorldVx, ptrWorldVy],
         },
       });
 
-      // 4. Adaptive HDR Bloom (strictly suppresses whiteout in MAIN HALL, Voronoi Shatter & LIGHT ROOM)
+      // 4. Adaptive HDR Bloom (strictly suppresses whiteout in MAIN HALL, Shatter, LIGHT ROOM & aligned PRISM)
       const shardSuppress = shatter > 0.004 && shatter < 0.96 ? 1.0 - shatter * 0.40 : 0.0;
-      const brightSuppress = Math.max(snap.lightMode, shardSuppress, wLightRoom * 0.94);
+      const prismAlignedSuppress = wPrism * snap.prismAlign * 0.85;
+      const brightSuppress = Math.max(snap.lightMode, shardSuppress, wLightRoom * 0.94, prismAlignedSuppress);
       const bloomThreshold = 0.80 + brightSuppress * 0.78;
       const anamorphic =
-        (1.0 - brightSuppress) * (0.28 + wSurge * 0.28 + wOcean * 0.16 + overdrive * 0.26);
+        (1.0 - brightSuppress) * (0.28 + wSurge * 0.28 + wOcean * 0.16 + wPrism * 0.22 + overdrive * 0.26);
 
       this.bloomHFx.set({
         srcTex: this.hdrTarget,
@@ -292,12 +303,14 @@ export class PavilionGpuEngine {
 
       // 5. Final Film Composite
       const bloomAmt =
-        (0.44 * (1.0 - brightSuppress * 0.82) + wSurge * overdrive * 0.14 + wOcean * 0.08) *
+        (0.42 * (1.0 - brightSuppress * 0.80) + wSurge * overdrive * 0.14 + wOcean * 0.08 + wPrism * (1.0 - snap.prismAlign) * 0.12) *
         (1.0 - wLightRoom * 0.68);
       const chromaScale =
         (1.0 - wLightRoom * 0.98) *
         (1.0 - wHall * 0.85) *
+        (1.0 - wPrism * 0.98) *
         (shatter > 0.008 && shatter < 0.96 ? 0.45 : 0.88);
+      const prismColorMode = wPrism * Math.min(1.0, Math.max(0.0, (snap.prismAlign - 0.35) / 0.65));
 
       this.compFx.set({
         sceneTex: this.hdrTarget,
@@ -309,8 +322,9 @@ export class PavilionGpuEngine {
             snap.lightMode,
             snap.speed,
             overdrive,
-            0.009 + (1.0 - snap.lightMode) * (1.0 - wLightRoom * 0.6) * 0.006,
+            0.007 + (1.0 - snap.lightMode) * (1.0 - wLightRoom * 0.6) * (1.0 - wPrism * 0.6) * 0.006,
           ],
+          prismColorMode_unused: [prismColorMode, 0.0, 0.0, 0.0],
           pulse0: [snap.pulses[0].x, snap.pulses[0].y, snap.pulses[0].radius, snap.pulses[0].force],
           pulse1: [snap.pulses[1].x, snap.pulses[1].y, snap.pulses[1].radius, snap.pulses[1].force],
         },

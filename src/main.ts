@@ -14,6 +14,7 @@ declare global {
       toggleMap: (open?: boolean) => void;
       toggleRoomLight: () => void;
       setDebugShatter: (amount: number | null) => void;
+      setPrismAngle: (yaw: number, pitch: number) => void;
     };
   }
 }
@@ -64,6 +65,7 @@ async function bootstrap(): Promise<void> {
     toggleMap: (open) => store.toggleMap(open),
     toggleRoomLight: () => store.toggleRoomLight(),
     setDebugShatter: (amount) => store.setDebugShatter(amount),
+    setPrismAngle: (yaw, pitch) => store.setPrismAngle(yaw, pitch),
   };
 
   let engine: PavilionGpuEngine;
@@ -75,7 +77,6 @@ async function bootstrap(): Promise<void> {
     return;
   }
 
-  // Pointer interactions on canvas
   const normPos = (ev: PointerEvent): [number, number] => [
     ev.clientX / Math.max(1, window.innerWidth),
     ev.clientY / Math.max(1, window.innerHeight),
@@ -96,9 +97,24 @@ async function bootstrap(): Promise<void> {
     store.handlePointerUp();
   });
 
-  // Keyboard interactions (WASD / Arrows / Esc / I / M / L / Space)
   window.addEventListener("keydown", (ev) => {
-    if (ev.repeat && (ev.code === "KeyI" || ev.code === "KeyM" || ev.code === "KeyL" || ev.code === "Escape")) {
+    if (
+      ev.code === "ArrowUp" ||
+      ev.code === "ArrowDown" ||
+      ev.code === "ArrowLeft" ||
+      ev.code === "ArrowRight" ||
+      ev.code === "Space"
+    ) {
+      ev.preventDefault();
+    }
+    if (
+      ev.repeat &&
+      (ev.code === "KeyI" ||
+        ev.code === "KeyM" ||
+        ev.code === "KeyL" ||
+        ev.code === "Escape" ||
+        ev.code === "Enter")
+    ) {
       return;
     }
     store.setKey(ev.code, true);
@@ -124,8 +140,11 @@ async function bootstrap(): Promise<void> {
       return;
     }
     if (ev.code === "Space") {
-      ev.preventDefault();
       store.triggerSpaceAction();
+      return;
+    }
+    if (ev.code === "Enter") {
+      store.triggerEnterAction();
     }
   });
 
@@ -137,6 +156,14 @@ async function bootstrap(): Promise<void> {
     const snap = store.tick(dt, window.innerWidth, window.innerHeight);
     latestSnap = snap;
     hud.update(snap);
+    // Subtle cursor affordance when hovering a 3D portal or aligned prism icon
+    if (snap.activeZone === "hall" && snap.hoverPortalIdx >= 0) {
+      canvas.style.cursor = "pointer";
+    } else if (snap.activeZone === "prism" && snap.prismAligned) {
+      canvas.style.cursor = "pointer";
+    } else {
+      canvas.style.cursor = "grab";
+    }
     return snap;
   });
 

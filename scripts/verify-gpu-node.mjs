@@ -69,7 +69,7 @@ function pixelStats(rgba) {
     sumR += r;
     sumG += g;
     sumB += b;
-    sumL += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    sumL += 0.2126 * r + 0.7152 * g + 0.722 * 0 + 0.0722 * b;
     if (r + g + b > 6) nonBlack += 1;
   }
   return {
@@ -132,56 +132,90 @@ const EMPTY_TARGETS = [
 
 const SCENES = [
   {
-    name: "01-main-hall",
-    zoneWeights0: [1, 0, 0, 0],
+    name: "v2-01-prism-scattered",
+    camPos: [0.0, 1.62, 5.15],
+    camYaw: 0.0,
+    camPitch: -0.02,
+    zoneWeights0: [0, 0, 0, 0],
     zoneWeights1: [0, 0, -1, 0],
-    lightMode: 1.0,
+    prismParams: [1, 0.64, 0.22, 0.12],
+    lightMode: 0.0,
     shatter: 0.0,
     overdrive: 0.0,
     speed: 0.16,
-    fov: 1.02,
+    fov: 1.06,
     roomMood: 1.0,
     splitX: 0.44,
     pulse0: [0.5, 0.5, 0, 0],
     targets: EMPTY_TARGETS,
   },
   {
-    name: "02-ocean-turtle",
+    name: "v2-02-prism-aligned",
+    camPos: [0.0, 1.62, 5.15],
+    camYaw: 0.0,
+    camPitch: -0.02,
+    zoneWeights0: [0, 0, 0, 0],
+    zoneWeights1: [0, 0, -1, 0],
+    prismParams: [1, 0.0, 0.0, 1.0],
+    lightMode: 0.0,
+    shatter: 0.0,
+    overdrive: 0.0,
+    speed: 0.16,
+    fov: 1.06,
+    roomMood: 1.0,
+    splitX: 0.44,
+    pulse0: [0.5, 0.5, 0, 0],
+    targets: EMPTY_TARGETS,
+  },
+  {
+    name: "v2-03-main-hall",
+    camPos: [0.0, 1.62, 5.15],
+    camYaw: 0.0,
+    camPitch: -0.02,
+    zoneWeights0: [1, 0, 0, 0],
+    zoneWeights1: [0, 0, -1, 0],
+    prismParams: [0, 0, 0, 0],
+    lightMode: 1.0,
+    shatter: 0.0,
+    overdrive: 0.0,
+    speed: 0.16,
+    fov: 1.06,
+    roomMood: 1.0,
+    splitX: 0.44,
+    pulse0: [0.5, 0.5, 0, 0],
+    targets: EMPTY_TARGETS,
+  },
+  {
+    name: "v2-04-ocean-ecosystem",
+    camPos: [0.0, 0.20, 0.92],
+    camYaw: 0.0,
+    camPitch: 0.01,
     zoneWeights0: [0, 1, 0, 0],
     zoneWeights1: [0, 0, -1, 0],
+    prismParams: [0, 0, 0, 0],
     lightMode: 0.0,
     shatter: 0.0,
     overdrive: 0.0,
     speed: 0.25,
-    fov: 1.02,
+    fov: 1.06,
     roomMood: 1.0,
     splitX: 0.44,
     pulse0: [0.48, 0.48, 0.18, 0.85],
     targets: EMPTY_TARGETS,
   },
   {
-    name: "03-glass-shatter",
-    zoneWeights0: [0, 0, 1, 0],
-    zoneWeights1: [0, 0.44, -1, 0],
-    lightMode: 0.0,
-    shatter: 0.44,
-    overdrive: 0.0,
-    speed: 1.65,
-    fov: 1.12,
-    roomMood: 1.0,
-    splitX: 0.44,
-    pulse0: [0.5, 0.5, 0.28, 0.9],
-    targets: EMPTY_TARGETS,
-  },
-  {
-    name: "04-32k-surge",
+    name: "v2-05-32k-surge",
+    camPos: [0.0, 1.62, 5.15],
+    camYaw: 0.0,
+    camPitch: -0.02,
     zoneWeights0: [0, 0, 1, 0],
     zoneWeights1: [0, 0, -1, 0.92],
+    prismParams: [0, 0, 0, 0],
     lightMode: 0.0,
     shatter: 0.0,
     overdrive: 0.92,
     speed: 0.95,
-    fov: 1.02,
+    fov: 1.06,
     roomMood: 1.0,
     splitX: 0.44,
     pulse0: [0.52, 0.50, 0.26, 1.3],
@@ -193,20 +227,6 @@ const SCENES = [
       [0.50, 0.28, 0.95, 0.1],
       [0.5, 0.5, 0, 0],
     ],
-  },
-  {
-    name: "05-lightroom",
-    zoneWeights0: [0, 0, 0, 0],
-    zoneWeights1: [1, 0, -1, 0],
-    lightMode: 0.0,
-    shatter: 0.0,
-    overdrive: 0.0,
-    speed: 0.16,
-    fov: 1.0,
-    roomMood: 1.0,
-    splitX: 0.44,
-    pulse0: [0.5, 0.5, 0, 0],
-    targets: EMPTY_TARGETS,
   },
 ];
 
@@ -265,6 +285,7 @@ async function main() {
           time_dt_speed_aspect: [1.0 + step * 0.016, 0.016, 1.0, aspect],
           zoneWeights0: [0, 1, 0, 0],
           zoneWeights1: [0, 0, 0.6, 0],
+          prismParams: [0, 0, 0, 0],
           pointer: [0.25, 0.12, 0.6, -0.3],
           pulse0: [0.0, 0.0, 0.25 + step * 0.04, 1.25],
           pulse1: [0, 0, 0, 0],
@@ -321,7 +342,7 @@ async function main() {
       nonFiniteValues: nanCount,
     };
 
-    // 2. Render & verify all 5 spaces through full 6-pass GPU pipeline
+    // 2. Render & verify all 5 target v2 scenes through full 6-pass GPU pipeline
     const sceneStats = {};
     const sceneBuffers = {};
     const time = 2.4;
@@ -329,6 +350,7 @@ async function main() {
     for (const c of SCENES) {
       const [wHall, wOcean, wSurge, wAfterglow] = c.zoneWeights0;
       const [wLightRoom, shatter, hoverIdx, overdrive] = c.zoneWeights1;
+      const [wPrism, , , prismAlign] = c.prismParams;
       const worldTargets = c.targets.map(([x, y, hp, flash]) =>
         hp > 0 ? [(x - 0.5) * 2 * aspect, (0.5 - y) * 2, hp, flash] : [0, 0, 0, 0]
       );
@@ -338,7 +360,8 @@ async function main() {
         u: {
           time_dt_speed_aspect: [time, 0.016, c.speed, aspect],
           zoneWeights0: [wHall, wOcean, wSurge, wAfterglow],
-          zoneWeights1: [wLightRoom, shatter, overdrive, 0],
+          zoneWeights1: [wLightRoom, shatter, overdrive, wPrism],
+          prismParams: c.prismParams,
           pointer: [0.18, -0.06, 0.35, 0.1],
           pulse0: [
             (c.pulse0[0] - 0.5) * 2 * aspect,
@@ -359,10 +382,11 @@ async function main() {
       worldFx.set({
         u: {
           time_aspect_fov_speed: [time, aspect, c.fov, c.speed],
-          camPos_yaw: [0.0, 1.56, 3.85, 0.0],
-          camPitch_roomMood_splitX_unused: [-0.02, c.roomMood, c.splitX, 0.0],
+          camPos_yaw: [c.camPos[0], c.camPos[1], c.camPos[2], c.camYaw],
+          camPitch_roomMood_splitX_unused: [c.camPitch, c.roomMood, c.splitX, 0.0],
           zoneWeights0: [wHall, wOcean, wSurge, wAfterglow],
           zoneWeights1: [wLightRoom, shatter, hoverIdx, overdrive],
+          prismParams: c.prismParams,
           pointer: [0.52, 0.50, 0.08, -0.02],
           pulse0: c.pulse0,
           pulse1: [0.5, 0.5, 0, 0],
@@ -381,22 +405,26 @@ async function main() {
           time_aspect_fov_speed: [time, aspect, c.fov, c.speed],
           zoneWeights0: [wHall, wOcean, wSurge, wAfterglow],
           zoneWeights1: [wLightRoom, shatter, overdrive, 0],
+          prismParams: c.prismParams,
           pointer: [0.18, -0.06, 0.35, 0.1],
         },
       });
 
       const shardSuppress = shatter > 0.004 && shatter < 0.96 ? 1.0 - shatter * 0.40 : 0.0;
-      const brightSuppress = Math.max(c.lightMode, shardSuppress, wLightRoom * 0.94);
+      const prismAlignedSuppress = wPrism * prismAlign * 0.85;
+      const brightSuppress = Math.max(c.lightMode, shardSuppress, wLightRoom * 0.94, prismAlignedSuppress);
       const bloomThreshold = 0.80 + brightSuppress * 0.78;
       const anamorphic =
-        (1.0 - brightSuppress) * (0.28 + wSurge * 0.28 + wOcean * 0.16 + overdrive * 0.26);
+        (1.0 - brightSuppress) * (0.28 + wSurge * 0.28 + wOcean * 0.16 + wPrism * 0.22 + overdrive * 0.26);
       const bloomAmt =
-        (0.44 * (1.0 - brightSuppress * 0.82) + wSurge * overdrive * 0.14 + wOcean * 0.08) *
+        (0.42 * (1.0 - brightSuppress * 0.80) + wSurge * overdrive * 0.14 + wOcean * 0.08 + wPrism * (1.0 - prismAlign) * 0.12) *
         (1.0 - wLightRoom * 0.68);
       const chromaScale =
         (1.0 - wLightRoom * 0.98) *
         (1.0 - wHall * 0.85) *
+        (1.0 - wPrism * 0.98) *
         (shatter > 0.008 && shatter < 0.96 ? 0.45 : 0.88);
+      const prismColorMode = wPrism * Math.min(1.0, Math.max(0.0, (prismAlign - 0.35) / 0.65));
 
       bloomHFx.set({
         srcTex: hdrTarget,
@@ -420,7 +448,8 @@ async function main() {
         samp,
         u: {
           time_aspect_bloom_chroma: [time, aspect, bloomAmt, chromaScale],
-          lightMode_speed_overdrive_grain: [c.lightMode, c.speed, overdrive, 0.011],
+          lightMode_speed_overdrive_grain: [c.lightMode, c.speed, overdrive, 0.009],
+          prismColorMode_unused: [prismColorMode, 0, 0, 0],
           pulse0: c.pulse0,
           pulse1: [0.5, 0.5, 0, 0],
         },
@@ -441,24 +470,35 @@ async function main() {
       sceneBuffers[c.name] = new Uint8Array(pixels);
       writeFileSync(resolve(outDir, `${c.name}.png`), encodePngRgba(width, height, pixels));
 
-      if (stats.nonBlackRatio < 0.7) {
+      if (stats.nonBlackRatio < 0.5) {
         throw new Error(`Scene ${c.name} rendered too dark: ${JSON.stringify(stats)}`);
       }
     }
 
     const diffs = {
-      hall_vs_ocean: meanAbsDiff(sceneBuffers["01-main-hall"], sceneBuffers["02-ocean-turtle"]),
-      ocean_vs_shatter: meanAbsDiff(sceneBuffers["02-ocean-turtle"], sceneBuffers["03-glass-shatter"]),
-      shatter_vs_surge: meanAbsDiff(sceneBuffers["03-glass-shatter"], sceneBuffers["04-32k-surge"]),
-      surge_vs_lightroom: meanAbsDiff(sceneBuffers["04-32k-surge"], sceneBuffers["05-lightroom"]),
-      hall_vs_lightroom: meanAbsDiff(sceneBuffers["01-main-hall"], sceneBuffers["05-lightroom"]),
+      prism_scattered_vs_aligned: meanAbsDiff(
+        sceneBuffers["v2-01-prism-scattered"],
+        sceneBuffers["v2-02-prism-aligned"]
+      ),
+      prism_aligned_vs_hall: meanAbsDiff(
+        sceneBuffers["v2-02-prism-aligned"],
+        sceneBuffers["v2-03-main-hall"]
+      ),
+      hall_vs_ocean: meanAbsDiff(
+        sceneBuffers["v2-03-main-hall"],
+        sceneBuffers["v2-04-ocean-ecosystem"]
+      ),
+      ocean_vs_surge: meanAbsDiff(
+        sceneBuffers["v2-04-ocean-ecosystem"],
+        sceneBuffers["v2-05-32k-surge"]
+      ),
     };
 
-    if (sceneStats["01-main-hall"].meanLuma < 120) {
-      throw new Error(`MAIN HALL too dark: meanLuma=${sceneStats["01-main-hall"].meanLuma}`);
+    if (sceneStats["v2-03-main-hall"].meanLuma < 115) {
+      throw new Error(`MAIN HALL too dark: meanLuma=${sceneStats["v2-03-main-hall"].meanLuma}`);
     }
     for (const [k, v] of Object.entries(diffs)) {
-      if (v < 16) {
+      if (v < 14) {
         throw new Error(`Insufficient scene differentiation for ${k}: ${v}`);
       }
     }

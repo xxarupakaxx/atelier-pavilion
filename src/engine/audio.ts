@@ -28,9 +28,18 @@ export class PavilionAudio {
     return this.enabled;
   }
 
+  playPrismAlign(): void {
+    if (!this.enabled || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const chord = [523.25, 659.25, 783.99, 1046.5, 1174.66];
+    chord.forEach((f, i) => {
+      this.playToneAt(f, now + i * 0.032, 0.55, "sine", 0.034);
+    });
+  }
+
   playPortalEnter(index: number): void {
     if (!this.enabled || !this.ctx) return;
-    const notes = [392.0, 440.0, 523.25, 587.33];
+    const notes = [349.23, 392.0, 440.0, 523.25, 587.33];
     const f = notes[index % notes.length];
     const now = this.ctx.currentTime;
     this.playToneAt(f, now, 0.24, "sine", 0.055);

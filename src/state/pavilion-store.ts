@@ -30,13 +30,6 @@ export interface ProjectedPortal {
   readonly hovered: boolean;
 }
 
-export interface SpecimenTagState {
-  readonly visible: boolean;
-  readonly opacity: number;
-  readonly x: number; // 0..1
-  readonly y: number; // 0..1
-}
-
 export interface PavilionSnapshot {
   readonly time: number;
   readonly dt: number;
@@ -52,6 +45,12 @@ export interface PavilionSnapshot {
   readonly camPitch: number;
   readonly zoneWeights0: readonly [number, number, number, number]; // hall, ocean, surge, afterglow
   readonly zoneWeights1: readonly [number, number, number, number]; // lightroom, shatter, hoverIdx, overdrive
+  readonly prismWeight: number;
+  readonly prismYaw: number;
+  readonly prismPitch: number;
+  readonly prismAlign: number;
+  readonly prismAligned: boolean;
+  readonly hasWalkedInHall: boolean;
   readonly hoverPortalIdx: number;
   readonly pointerX: number;
   readonly pointerY: number;
@@ -68,11 +67,13 @@ export interface PavilionSnapshot {
   readonly mapOpen: boolean;
   readonly soundEnabled: boolean;
   readonly projectedPortals: readonly ProjectedPortal[];
-  readonly specimenTag: SpecimenTagState;
 }
 
-const HALL_SPAWN_POS: readonly [number, number, number] = [0.0, 1.56, 3.85];
-const HALL_FOV_RAD = 1.02;
+const HALL_SPAWN_POS: readonly [number, number, number] = [0.0, 1.62, 5.15];
+const OCEAN_SPAWN_POS: readonly [number, number, number] = [0.0, 0.20, 0.92];
+const HALL_FOV_RAD = 1.06;
+const PRISM_INIT_YAW = 0.64;
+const PRISM_INIT_PITCH = 0.22;
 
 function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));
@@ -91,12 +92,13 @@ export class PavilionStore {
   private readonly audio: PavilionAudio;
 
   private time = 0;
-  private activeZone: ZoneId = "hall";
+  // Start inside flagship PRISM ARUPAKA experience!
+  private activeZone: ZoneId = "prism";
   private pendingZone: ZoneId | null = null;
-  private transitionPhase: "idle" | "walk_to_portal" | "shatter" | "return_hall" = "idle";
+  private transitionPhase: "idle" | "walk_to_portal" | "shatter" | "return_hall" | "fade_zone" = "idle";
   private transitionT = 0;
 
-  // Hall first-person camera state
+  // First-person camera state (shared between MAIN HALL walkthrough & DIVE TO BLUE free-swim)
   private camPos: [number, number, number] = [...HALL_SPAWN_POS];
   private camStartPos: [number, number, number] = [...HALL_SPAWN_POS];
   private camTargetPos: [number, number, number] = [...HALL_SPAWN_POS];
@@ -107,16 +109,31 @@ export class PavilionStore {
   private camYaw = 0;
   private camPitch = -0.02;
   private fov = HALL_FOV_RAD;
+  private walkBobPhase = 0;
+  private hasWalkedInHall = false;
 
-  // Movement keys
+  // PRISM ARUPAKA interactive RGB optical alignment state
+  private prismYaw = PRISM_INIT_YAW;
+  private prismPitch = PRISM_INIT_PITCH;
+  private prismTargetYaw = PRISM_INIT_YAW;
+  private prismTargetPitch = PRISM_INIT_PITCH;
+  private prismAlign = 0;
+  private prismAligned = false;
+  private prismLockCooldown = 0;
+
+  // Movement & pointer drag state
   private readonly keysDown = new Set<string>();
-  private isDraggingHall = false;
+  private isDraggingView = false;
   private isDraggingSplit = false;
+  private dragMoved = false;
   private lastDragX = 0;
   private lastDragY = 0;
+  private downX = 0;
+  private downY = 0;
 
   // Blended zone weights
-  private wHall = 1;
+  private wPrism = 1;
+  private wHall = 0;
   private wOcean = 0;
   private wSurge = 0;
   private wAfterglow = 0;
@@ -133,17 +150,12 @@ export class PavilionStore {
   private pointerVy = 0;
   private hoverPortalIdx = -1;
 
-  // Pulses (Ocean caustic wave + Surge shockwave + Afterglow wave)
+  // Pulses (Prism lock pulse + Ocean caustic wave + Surge shockwave + Afterglow wave)
   private readonly pulses: [ShockPulse, ShockPulse] = [
     { x: 0.5, y: 0.5, radius: 0, force: 0, active: false },
     { x: 0.5, y: 0.5, radius: 0, force: 0, active: false },
   ];
   private nextPulseSlot = 0;
-
-  // ZONE 01: DIVE TO BLUE specimen callout timer
-  private specimenTimer = 5.5;
-  private specimenX = 0.46;
-  private specimenY = 0.30;
 
   // ZONE 02: 32K SURGE game state
   private readonly crystalCores: CrystalCore[] = [];
@@ -211,6 +223,56 @@ export class PavilionStore {
     return this.audio.toggle();
   }
 
+  /**
+   * Deterministic angle setter for PRISM ARUPAKA (used by verification and replay reset).
+   */
+  setPrismAngle(yaw: number, pitch: number): void {
+    this.prismYaw = clamp(yaw, -1.25, 1.25);
+    this.prismPitch = clamp(pitch, -0.68, 0.68);
+    this.prismTargetYaw = this.prismYaw;
+    this.prismTargetPitch = this.prismPitch;
+    const err = Math.hypot(this.prismYaw, this.prismPitch);
+    if (err < 0.025) {
+      this.prismYaw = 0;
+      this.prismPitch = 0;
+      this.prismTargetYaw = 0;
+      this.prismTargetPitch = 0;
+      this.prismAlign = 1.0;
+      if (!this.prismAligned) {
+        this.prismAligned = true;
+        this.firePulse(0.5, 0.5, 0.95);
+      }
+    } else {
+      this.prismAligned = false;
+      this.prismAlign = clamp(1.0 - Math.hypot(this.prismYaw / 0.78, this.prismPitch / 0.52), 0, 1);
+    }
+  }
+
+  private resetZoneCamera(zone: ZoneId): void {
+    if (zone === "hall") {
+      this.camPos = [...HALL_SPAWN_POS];
+      this.baseYaw = 0;
+      this.basePitch = -0.02;
+      this.camYaw = 0;
+      this.camPitch = -0.02;
+      this.fov = HALL_FOV_RAD;
+    } else if (zone === "ocean") {
+      this.camPos = [...OCEAN_SPAWN_POS];
+      this.baseYaw = 0;
+      this.basePitch = 0.01;
+      this.camYaw = 0;
+      this.camPitch = 0.01;
+    } else if (zone === "prism") {
+      this.prismYaw = PRISM_INIT_YAW;
+      this.prismPitch = PRISM_INIT_PITCH;
+      this.prismTargetYaw = PRISM_INIT_YAW;
+      this.prismTargetPitch = PRISM_INIT_PITCH;
+      this.prismAligned = false;
+      this.prismAlign = 0;
+      this.prismLockCooldown = 0;
+    }
+  }
+
   enterZone(zone: ExhibitId, immediate = false): void {
     this.mapOpen = false;
     this.frozenShatter = null;
@@ -223,14 +285,13 @@ export class PavilionStore {
       this.transitionPhase = "idle";
       this.transitionT = 0;
       this.shatter = 0;
+      this.wPrism = zone === "prism" ? 1 : 0;
       this.wHall = 0;
       this.wOcean = zone === "ocean" ? 1 : 0;
       this.wSurge = zone === "surge" ? 1 : 0;
       this.wAfterglow = zone === "afterglow" ? 1 : 0;
       this.wLightRoom = zone === "lightroom" ? 1 : 0;
-      if (zone === "ocean") {
-        this.specimenTimer = 6.5;
-      }
+      this.resetZoneCamera(zone);
       return;
     }
 
@@ -241,12 +302,12 @@ export class PavilionStore {
     this.pendingZone = zone;
 
     if (this.activeZone !== "hall") {
-      // Teleport cleanly between exhibits (or trigger shatter if jumping to Surge)
       if (zone === "surge") {
         this.activeZone = "surge";
         this.transitionPhase = "shatter";
         this.transitionT = 0;
         this.shatter = 0.02;
+        this.wPrism = 0;
         this.wHall = 0;
         this.wOcean = 0;
         this.wSurge = 1;
@@ -261,15 +322,19 @@ export class PavilionStore {
       return;
     }
 
-    // Starting from MAIN HALL: walk & zoom smoothly straight into the clicked 3D portal!
+    // Starting from MAIN HALL: walk & zoom smoothly straight into the selected 3D portal!
     this.camStartPos = [...this.camPos];
     this.camStartYaw = this.camYaw;
     const [px, py, pz] = spec.worldPos;
     const dx = px - this.camPos[0];
     const dz = pz - this.camPos[2];
-    this.camTargetYaw = Math.atan2(dx, -dz);
-    // Walk right up to the portal threshold
-    const stopBack = zone === "surge" ? 1.15 : 0.42;
+    let targetYaw = Math.atan2(dx, -dz);
+    // Shortest angular path from current camYaw
+    while (targetYaw - this.camStartYaw > Math.PI) targetYaw -= Math.PI * 2;
+    while (targetYaw - this.camStartYaw < -Math.PI) targetYaw += Math.PI * 2;
+    this.camTargetYaw = targetYaw;
+
+    const stopBack = zone === "surge" ? 1.15 : 0.45;
     const dist = Math.hypot(dx, dz) + 1e-4;
     this.camTargetPos = [
       px - (dx / dist) * stopBack,
@@ -287,11 +352,7 @@ export class PavilionStore {
     if (this.activeZone === "hall" && this.transitionPhase === "idle") {
       return;
     }
-    this.camPos = [...HALL_SPAWN_POS];
-    this.baseYaw = 0;
-    this.basePitch = -0.02;
-    this.camYaw = 0;
-    this.camPitch = -0.02;
+    this.resetZoneCamera("hall");
     this.shatter = 0;
 
     if (immediate) {
@@ -299,6 +360,7 @@ export class PavilionStore {
       this.pendingZone = null;
       this.transitionPhase = "idle";
       this.transitionT = 0;
+      this.wPrism = 0;
       this.wHall = 1;
       this.wOcean = 0;
       this.wSurge = 0;
@@ -313,9 +375,6 @@ export class PavilionStore {
     this.audio.playReturnHall();
   }
 
-  /**
-   * Used for deterministic visual inspection of the mid-shatter Voronoi crystal frame.
-   */
   setDebugShatter(amount: number | null): void {
     if (amount === null) {
       this.frozenShatter = null;
@@ -325,6 +384,7 @@ export class PavilionStore {
     this.activeZone = "surge";
     this.pendingZone = null;
     this.transitionPhase = "idle";
+    this.wPrism = 0;
     this.wHall = 0;
     this.wOcean = 0;
     this.wSurge = 1;
@@ -344,11 +404,29 @@ export class PavilionStore {
       return;
     }
 
-    if (this.isDraggingHall && this.activeZone === "hall" && this.transitionPhase === "idle") {
+    if (this.isDraggingView && this.transitionPhase === "idle") {
       const dx = nx - this.lastDragX;
       const dy = ny - this.lastDragY;
-      this.baseYaw = clamp(this.baseYaw - dx * 1.65, -0.78, 0.78);
-      this.basePitch = clamp(this.basePitch - dy * 0.95, -0.26, 0.34);
+      if (Math.hypot(nx - this.downX, ny - this.downY) > 0.012) {
+        this.dragMoved = true;
+      }
+
+      if (this.activeZone === "prism") {
+        // Orbit around the 3D RGB light sculpture!
+        if (this.prismAligned && Math.hypot(dx, dy) > 0.016) {
+          this.prismAligned = false;
+          this.prismLockCooldown = 0.55;
+        }
+        this.prismTargetYaw = clamp(this.prismTargetYaw - dx * 2.45, -1.22, 1.22);
+        this.prismTargetPitch = clamp(this.prismTargetPitch + dy * 1.65, -0.64, 0.64);
+      } else if (this.activeZone === "hall") {
+        this.baseYaw -= dx * 1.95;
+        this.basePitch = clamp(this.basePitch - dy * 1.15, -0.42, 0.52);
+      } else if (this.activeZone === "ocean") {
+        this.baseYaw -= dx * 1.85;
+        this.basePitch = clamp(this.basePitch - dy * 1.25, -0.68, 0.72);
+      }
+
       this.lastDragX = nx;
       this.lastDragY = ny;
     }
@@ -359,6 +437,9 @@ export class PavilionStore {
     this.pointerY = clamp(ny, 0, 1);
     this.lastDragX = this.pointerX;
     this.lastDragY = this.pointerY;
+    this.downX = this.pointerX;
+    this.downY = this.pointerY;
+    this.dragMoved = false;
 
     if (this.mapOpen) return;
 
@@ -368,24 +449,18 @@ export class PavilionStore {
       return;
     }
 
-    if (this.activeZone === "hall" && this.transitionPhase === "idle") {
-      // Check if clicking directly on any projected 3D portal
-      const hitPortal = this.hitTestPortal(this.pointerX, this.pointerY);
-      if (hitPortal) {
-        this.enterZone(hitPortal.id);
-        return;
-      }
-      this.isDraggingHall = true;
+    if (this.activeZone === "prism" && this.transitionPhase === "idle") {
+      this.isDraggingView = true;
       return;
     }
 
-    if (this.activeZone === "ocean") {
-      this.firePulse(this.pointerX, this.pointerY, 1.05);
-      this.audio.playOceanRipple();
-      // Reveal Wonderia-style specimen callout gracefully above the hero sea turtle
-      this.specimenTimer = 8.0;
-      this.specimenX = clamp(this.pointerX * 0.25 + 0.46 * 0.75, 0.24, 0.72);
-      this.specimenY = clamp(this.pointerY * 0.20 + 0.30 * 0.80, 0.22, 0.46);
+    if (this.activeZone === "hall" && this.transitionPhase === "idle") {
+      this.isDraggingView = true;
+      return;
+    }
+
+    if (this.activeZone === "ocean" && this.transitionPhase === "idle") {
+      this.isDraggingView = true;
       return;
     }
 
@@ -401,20 +476,54 @@ export class PavilionStore {
   }
 
   handlePointerUp(): void {
-    this.isDraggingHall = false;
+    const wasClick = this.isDraggingView && !this.dragMoved && !this.mapOpen && this.transitionPhase === "idle";
+    this.isDraggingView = false;
     this.isDraggingSplit = false;
+
+    if (!wasClick) return;
+
+    if (this.activeZone === "hall") {
+      const hitPortal = this.hitTestPortal(this.pointerX, this.pointerY);
+      if (hitPortal) {
+        this.enterZone(hitPortal.id);
+      }
+      return;
+    }
+
+    if (this.activeZone === "ocean") {
+      // Beautiful underwater caustic ripple + bubble burst ONLY (zero floating specimen card!)
+      this.firePulse(this.pointerX, this.pointerY, 1.10);
+      this.audio.playOceanRipple();
+      return;
+    }
+
+    if (this.activeZone === "prism" && this.prismAligned) {
+      // Clicking the aligned glowing Alpaca Icon sweeps straight into MAIN HALL!
+      this.returnToHall();
+    }
   }
 
   triggerSpaceAction(): void {
     if (this.mapOpen) return;
-    if (this.activeZone === "surge") {
+    if (this.activeZone === "prism" && this.prismAligned) {
+      this.returnToHall();
+    } else if (this.activeZone === "surge") {
       this.fireSurgePulse(this.smoothPtrX, this.smoothPtrY);
     } else if (this.activeZone === "ocean") {
-      this.firePulse(0.48, 0.48, 1.15);
+      this.firePulse(0.5, 0.5, 1.15);
       this.audio.playOceanRipple();
-      this.specimenTimer = 8.0;
     } else if (this.activeZone === "afterglow") {
       this.firePulse(this.smoothPtrX, this.smoothPtrY, 1.0);
+    }
+  }
+
+  triggerEnterAction(): void {
+    if (this.mapOpen) return;
+    if (this.activeZone === "prism") {
+      this.returnToHall();
+    } else if (this.activeZone === "hall" && this.hoverPortalIdx >= 0) {
+      const spec = PORTAL_ZONES[this.hoverPortalIdx];
+      if (spec) this.enterZone(spec.id);
     }
   }
 
@@ -437,9 +546,8 @@ export class PavilionStore {
   private hitTestPortal(nx: number, ny: number): ProjectedPortal | null {
     for (const p of this.lastProjectedPortals) {
       if (!p.visible) continue;
-      // Generous normalized portal aperture hit-box matching 3D screen
-      const hw = p.widthPx / Math.max(1, window.innerWidth) * 0.54;
-      const hh = p.heightPx / Math.max(1, window.innerHeight) * 0.56;
+      const hw = (p.widthPx / Math.max(1, window.innerWidth)) * 0.55;
+      const hh = (p.heightPx / Math.max(1, window.innerHeight)) * 0.58;
       if (Math.abs(nx - p.x) <= hw && Math.abs(ny - p.y) <= hh) {
         return p;
       }
@@ -456,10 +564,8 @@ export class PavilionStore {
     const cp = Math.cos(this.camPitch);
     const sp = Math.sin(this.camPitch);
 
-    // Must match renderMainHall() in src/shaders/zone-hall.wgsl!
     const fwd: [number, number, number] = [sy * cp, sp, -cy * cp];
     const right: [number, number, number] = [cy, 0, sy];
-    // up = cross(right, fwd)
     const up: [number, number, number] = [
       right[1] * fwd[2] - right[2] * fwd[1],
       right[2] * fwd[0] - right[0] * fwd[2],
@@ -469,8 +575,9 @@ export class PavilionStore {
 
     const out: ProjectedPortal[] = [];
     for (const spec of PORTAL_ZONES) {
+      // Aim projection center at doorway center (y = worldPos.y - 0.26)
       const dx = spec.worldPos[0] - this.camPos[0];
-      const dy = spec.worldPos[1] - this.camPos[1];
+      const dy = spec.worldPos[1] - 0.26 - this.camPos[1];
       const dz = spec.worldPos[2] - this.camPos[2];
 
       const zCam = dx * fwd[0] + dy * fwd[1] + dz * fwd[2];
@@ -496,8 +603,8 @@ export class PavilionStore {
       const sx = ndcX * 0.5 + 0.5;
       const sy2 = 0.5 - ndcY * 0.5;
 
-      const projH = (spec.halfHeight * 2) / (zCam * tanHalfFov) * 0.5 * viewH;
-      const projW = (spec.halfWidth * 2 * Math.cos(spec.yaw)) / (zCam * aspect * tanHalfFov) * 0.5 * viewW;
+      const projH = ((spec.halfHeight * 2) / (zCam * tanHalfFov)) * 0.5 * viewH;
+      const projW = ((spec.halfWidth * 2) / (zCam * aspect * tanHalfFov)) * 0.5 * viewW;
       const visible = sx > -0.15 && sx < 1.15 && sy2 > -0.15 && sy2 < 1.15;
 
       out.push({
@@ -505,28 +612,92 @@ export class PavilionStore {
         id: spec.id,
         x: sx,
         y: sy2,
-        widthPx: Math.max(80, projW),
-        heightPx: Math.max(120, projH),
+        widthPx: Math.max(70, projW),
+        heightPx: Math.max(110, projH),
         visible,
         hovered: false,
       });
     }
 
-    // Update hover state
     let nextHover = -1;
     if (this.activeZone === "hall" && this.transitionPhase === "idle" && !this.mapOpen) {
+      // 1. Direct cursor hover over any 3D portal aperture
       for (const p of out) {
         if (!p.visible) continue;
-        const hw = (p.widthPx / Math.max(1, viewW)) * 0.54;
-        const hh = (p.heightPx / Math.max(1, viewH)) * 0.56;
+        const hw = (p.widthPx / Math.max(1, viewW)) * 0.55;
+        const hh = (p.heightPx / Math.max(1, viewH)) * 0.58;
         if (Math.abs(this.pointerX - p.x) <= hw && Math.abs(this.pointerY - p.y) <= hh) {
           nextHover = p.index;
           break;
         }
       }
+      // 2. Proximity gaze highlight when walking close to a portal!
+      if (nextHover < 0) {
+        let closestD = 2.95;
+        for (const spec of PORTAL_ZONES) {
+          const dx = spec.worldPos[0] - this.camPos[0];
+          const dz = spec.worldPos[2] - this.camPos[2];
+          const d = Math.hypot(dx, dz);
+          if (d < closestD) {
+            const dotFwd = (dx * fwd[0] + dz * fwd[2]) / Math.max(d, 0.001);
+            if (dotFwd > 0.72) {
+              closestD = d;
+              nextHover = spec.index;
+            }
+          }
+        }
+      }
     }
     this.hoverPortalIdx = nextHover;
     return out.map((p) => ({ ...p, hovered: p.index === nextHover }));
+  }
+
+  /**
+   * Resolves rotunda wall & stone pier collisions in MAIN HALL, and returns a portal ID
+   * if the visitor physically walked into a doorway threshold!
+   */
+  private resolveHallCollisionsAndWalkIn(prevX: number, prevZ: number): ExhibitId | null {
+    // 1. Circular rotunda perimeter wall (center z=1.35, radius=8.45, keep player within r=7.15)
+    const cx = this.camPos[0];
+    const cz = this.camPos[2] - 1.35;
+    const r = Math.hypot(cx, cz);
+    if (r > 7.15) {
+      this.camPos[0] = (cx / r) * 7.15;
+      this.camPos[2] = 1.35 + (cz / r) * 7.15;
+    }
+
+    // 2. Check all 5 portal monolith piers: walk-in doorway vs solid side piers
+    for (const spec of PORTAL_ZONES) {
+      const dx = this.camPos[0] - spec.worldPos[0];
+      const dz = this.camPos[2] - spec.worldPos[2];
+      const c = Math.cos(spec.yaw);
+      const s = Math.sin(spec.yaw);
+      // Match hall_rot_y(p - pc, yaw)
+      const lx = c * dx + s * dz;
+      const lz = -s * dx + c * dz;
+
+      // Walk-in doorway entry! Stepping into the open aperture triggers seamless entry!
+      if (Math.abs(lx) < 0.82 && lz < 0.90 && lz > -0.60) {
+        const pdx = prevX - spec.worldPos[0];
+        const pdz = prevZ - spec.worldPos[2];
+        const prevLz = -s * pdx + c * pdz;
+        if (lz < prevLz || lz < 0.68) {
+          return spec.id;
+        }
+      }
+
+      // Solid stone pier collision outside doorway opening
+      if (Math.abs(lx) < 1.18 && Math.abs(lz) < 0.56) {
+        const pushZ = lz >= 0 ? 0.56 : -0.56;
+        const nLx = lx;
+        const nLz = pushZ;
+        // Inverse rotate back to world XZ
+        this.camPos[0] = spec.worldPos[0] + c * nLx - s * nLz;
+        this.camPos[2] = spec.worldPos[2] + s * nLx + c * nLz;
+      }
+    }
+
+    return null;
   }
 
   tick(dt: number, viewW: number, viewH: number): PavilionSnapshot {
@@ -544,14 +715,71 @@ export class PavilionStore {
 
     let speed = 0.16;
 
-    // 1. Update hall exploration / transitions
+    // 1. Update active space exploration & transitions
     if (this.frozenShatter !== null) {
       this.shatter = this.frozenShatter;
       speed = 1.65;
     } else if (this.transitionPhase === "idle") {
-      if (this.activeZone === "hall") {
-        // First-person WASD / Arrow walking in the atrium
-        const moveSpeed = 2.45 * dt;
+      if (this.activeZone === "prism" && !this.mapOpen) {
+        if (this.prismLockCooldown > 0) {
+          this.prismLockCooldown = Math.max(0, this.prismLockCooldown - dt);
+        }
+
+        // Arrow keys / WASD rotate view smoothly around the RGB optical sculpture!
+        const keyTurnYaw =
+          (this.keysDown.has("ArrowRight") || this.keysDown.has("KeyD") ? 1 : 0) -
+          (this.keysDown.has("ArrowLeft") || this.keysDown.has("KeyA") ? 1 : 0);
+        const keyTurnPitch =
+          (this.keysDown.has("ArrowUp") || this.keysDown.has("KeyW") ? 1 : 0) -
+          (this.keysDown.has("ArrowDown") || this.keysDown.has("KeyS") ? 1 : 0);
+
+        if (keyTurnYaw !== 0 || keyTurnPitch !== 0) {
+          if (this.prismAligned) {
+            this.prismAligned = false;
+            this.prismLockCooldown = 0.45;
+          }
+          this.prismTargetYaw = clamp(this.prismTargetYaw + keyTurnYaw * 1.15 * dt, -1.22, 1.22);
+          this.prismTargetPitch = clamp(this.prismTargetPitch + keyTurnPitch * 0.85 * dt, -0.64, 0.64);
+        }
+
+        // Magnetic alignment assist when close to sweet spot (0, 0) — feels effortlessly crisp!
+        const rawErr = Math.hypot(this.prismTargetYaw, this.prismTargetPitch);
+        if (!this.isDraggingView && this.prismLockCooldown <= 0 && rawErr < 0.145) {
+          this.prismTargetYaw = lerp(this.prismTargetYaw, 0, 1 - Math.exp(-dt * 9.5));
+          this.prismTargetPitch = lerp(this.prismTargetPitch, 0, 1 - Math.exp(-dt * 9.5));
+          if (!this.prismAligned && Math.hypot(this.prismYaw, this.prismPitch) < 0.035) {
+            this.prismAligned = true;
+            this.prismYaw = 0;
+            this.prismPitch = 0;
+            this.prismTargetYaw = 0;
+            this.prismTargetPitch = 0;
+            this.firePulse(0.5, 0.5, 1.05);
+            this.audio.playPrismAlign();
+          }
+        }
+
+        const smoothK = 1 - Math.exp(-dt * 11);
+        this.prismYaw = lerp(this.prismYaw, this.prismTargetYaw, smoothK);
+        this.prismPitch = lerp(this.prismPitch, this.prismTargetPitch, smoothK);
+
+        if (this.prismAligned) {
+          // Subtle micro-shimmer while locked on the exact icon
+          this.prismAlign = 1.0;
+        } else {
+          const normErr = Math.hypot(this.prismYaw / 0.78, this.prismPitch / 0.52);
+          this.prismAlign = clamp(1.0 - normErr, 0, 0.99);
+        }
+      } else if (this.activeZone === "hall" && !this.mapOpen) {
+        // True 1st-person museum walkthrough!
+        // ArrowLeft / ArrowRight: smooth turning; ArrowUp / ArrowDown & W/S: walk forward/back; A/D: strafe!
+        const turnInput =
+          (this.keysDown.has("ArrowRight") ? 1 : 0) -
+          (this.keysDown.has("ArrowLeft") ? 1 : 0);
+        if (turnInput !== 0) {
+          this.baseYaw += turnInput * 1.55 * dt;
+          this.hasWalkedInHall = true;
+        }
+
         const fwdX = Math.sin(this.baseYaw);
         const fwdZ = -Math.cos(this.baseYaw);
         const rightX = Math.cos(this.baseYaw);
@@ -567,33 +795,76 @@ export class PavilionStore {
           mx -= fwdX;
           mz -= fwdZ;
         }
-        if (this.keysDown.has("KeyD") || this.keysDown.has("ArrowRight")) {
+        if (this.keysDown.has("KeyD")) {
           mx += rightX;
           mz += rightZ;
         }
-        if (this.keysDown.has("KeyA") || this.keysDown.has("ArrowLeft")) {
+        if (this.keysDown.has("KeyA")) {
           mx -= rightX;
           mz -= rightZ;
         }
+
         const mLen = Math.hypot(mx, mz);
+        const prevCamX = this.camPos[0];
+        const prevCamZ = this.camPos[2];
         if (mLen > 0.001) {
-          this.camPos[0] = clamp(this.camPos[0] + (mx / mLen) * moveSpeed, -3.1, 3.1);
-          this.camPos[2] = clamp(this.camPos[2] + (mz / mLen) * moveSpeed, -0.75, 4.35);
-          speed = 0.6;
+          const moveSpeed = 3.85 * dt;
+          this.camPos[0] += (mx / mLen) * moveSpeed;
+          this.camPos[2] += (mz / mLen) * moveSpeed;
+          this.walkBobPhase += dt * 8.2;
+          this.camPos[1] = 1.62 + Math.sin(this.walkBobPhase) * 0.024;
+          this.hasWalkedInHall = true;
+          speed = 0.65;
+
+          // Collision + Walk-in portal entry!
+          const enteredPortal = this.resolveHallCollisionsAndWalkIn(prevCamX, prevCamZ);
+          if (enteredPortal) {
+            this.enterZone(enteredPortal);
+          }
+        } else {
+          this.camPos[1] = lerp(this.camPos[1], 1.62, 1 - Math.exp(-dt * 8));
         }
 
-        // Subtle pointer parallax on top of drag look
-        const parallaxYaw = (this.smoothPtrX - 0.5) * 0.12;
-        const parallaxPitch = (0.5 - this.smoothPtrY) * 0.06;
-        const targetYaw = clamp(this.baseYaw + parallaxYaw, -0.9, 0.9);
-        const targetPitch = clamp(this.basePitch + parallaxPitch, -0.32, 0.38);
-        this.camYaw = lerp(this.camYaw, targetYaw, 1 - Math.exp(-dt * 8));
-        this.camPitch = lerp(this.camPitch, targetPitch, 1 - Math.exp(-dt * 8));
+        const parallaxYaw = this.isDraggingView ? 0 : (this.smoothPtrX - 0.5) * 0.09;
+        const parallaxPitch = this.isDraggingView ? 0 : (0.5 - this.smoothPtrY) * 0.045;
+        this.camYaw = lerp(this.camYaw, this.baseYaw + parallaxYaw, 1 - Math.exp(-dt * 10));
+        this.camPitch = lerp(this.camPitch, clamp(this.basePitch + parallaxPitch, -0.45, 0.55), 1 - Math.exp(-dt * 10));
         this.fov = lerp(this.fov, HALL_FOV_RAD, 1 - Math.exp(-dt * 7));
+      } else if (this.activeZone === "ocean" && !this.mapOpen) {
+        // Free underwater swimming & 360-look (look up to Snell's window, down to coral seabed!)
+        const turnInput =
+          (this.keysDown.has("ArrowRight") ? 1 : 0) -
+          (this.keysDown.has("ArrowLeft") ? 1 : 0);
+        if (turnInput !== 0) {
+          this.baseYaw += turnInput * 1.25 * dt;
+        }
+        const swimFwd =
+          (this.keysDown.has("KeyW") || this.keysDown.has("ArrowUp") ? 1 : 0) -
+          (this.keysDown.has("KeyS") || this.keysDown.has("ArrowDown") ? 1 : 0);
+        const swimStrafe =
+          (this.keysDown.has("KeyD") ? 1 : 0) -
+          (this.keysDown.has("KeyA") ? 1 : 0);
+
+        if (swimFwd !== 0 || swimStrafe !== 0) {
+          const cy = Math.cos(this.baseYaw);
+          const sy = Math.sin(this.baseYaw);
+          const cp = Math.cos(this.basePitch);
+          const sp = Math.sin(this.basePitch);
+          const swimSpeed = 1.85 * dt;
+          this.camPos[0] = clamp(this.camPos[0] + (sy * cp * swimFwd + cy * swimStrafe) * swimSpeed, -2.2, 2.2);
+          this.camPos[1] = clamp(this.camPos[1] + sp * swimFwd * swimSpeed, -0.75, 1.35);
+          this.camPos[2] = clamp(this.camPos[2] + (-cy * cp * swimFwd + sy * swimStrafe) * swimSpeed, -1.6, 2.4);
+          speed = 0.45;
+        }
+
+        const parallaxYaw = this.isDraggingView ? 0 : (this.smoothPtrX - 0.5) * 0.16;
+        const parallaxPitch = this.isDraggingView ? 0 : (0.5 - this.smoothPtrY) * 0.11;
+        this.camYaw = lerp(this.camYaw, this.baseYaw + parallaxYaw, 1 - Math.exp(-dt * 8));
+        this.camPitch = lerp(this.camPitch, clamp(this.basePitch + parallaxPitch, -0.72, 0.76), 1 - Math.exp(-dt * 8));
       }
     } else if (this.transitionPhase === "walk_to_portal" && this.pendingZone) {
       const targetIsSurge = this.pendingZone === "surge";
-      const dur = targetIsSurge ? 0.34 : 0.68;
+      const dur = targetIsSurge ? 0.34 : 0.65;
       this.transitionT = Math.min(1, this.transitionT + dt / dur);
       const ease = smoothstep(0, 1, this.transitionT);
       this.camPos[0] = lerp(this.camStartPos[0], this.camTargetPos[0], ease);
@@ -601,12 +872,13 @@ export class PavilionStore {
       this.camPos[2] = lerp(this.camStartPos[2], this.camTargetPos[2], ease);
       this.camYaw = lerp(this.camStartYaw, this.camTargetYaw, ease);
       this.camPitch = lerp(this.camPitch, 0.0, ease);
-      this.fov = lerp(HALL_FOV_RAD, targetIsSurge ? 1.12 : 1.24, ease);
+      this.fov = lerp(HALL_FOV_RAD, targetIsSurge ? 1.14 : 1.24, ease);
       speed = 1.45;
 
       if (!targetIsSurge) {
         const blend = smoothstep(0.45, 1.0, this.transitionT);
         this.wHall = 1 - blend;
+        this.wPrism = this.pendingZone === "prism" ? blend : 0;
         this.wOcean = this.pendingZone === "ocean" ? blend : 0;
         this.wSurge = 0;
         this.wAfterglow = this.pendingZone === "afterglow" ? blend : 0;
@@ -615,11 +887,11 @@ export class PavilionStore {
 
       if (this.transitionT >= 1) {
         if (targetIsSurge) {
-          // Trigger Voronoi 3D Glass Shatter into 32K SURGE!
           this.activeZone = "surge";
           this.transitionPhase = "shatter";
           this.transitionT = 0;
           this.shatter = 0.02;
+          this.wPrism = 0;
           this.wHall = 0;
           this.wOcean = 0;
           this.wSurge = 1;
@@ -628,23 +900,23 @@ export class PavilionStore {
           this.audio.playShatter();
           this.firePulse(0.5, 0.5, 1.25);
         } else {
-          this.activeZone = this.pendingZone;
+          const nextZone = this.pendingZone;
+          this.activeZone = nextZone;
           this.pendingZone = null;
           this.transitionPhase = "idle";
           this.transitionT = 0;
+          this.wPrism = nextZone === "prism" ? 1 : 0;
           this.wHall = 0;
-          this.wOcean = this.activeZone === "ocean" ? 1 : 0;
-          this.wAfterglow = this.activeZone === "afterglow" ? 1 : 0;
-          this.wLightRoom = this.activeZone === "lightroom" ? 1 : 0;
-          if (this.activeZone === "ocean") {
-            this.specimenTimer = 6.5;
-          }
+          this.wOcean = nextZone === "ocean" ? 1 : 0;
+          this.wAfterglow = nextZone === "afterglow" ? 1 : 0;
+          this.wLightRoom = nextZone === "lightroom" ? 1 : 0;
+          this.resetZoneCamera(nextZone);
         }
       }
     } else if (this.transitionPhase === "shatter") {
       this.transitionT = Math.min(1, this.transitionT + dt / 1.18);
       this.shatter = smoothstep(0, 1, this.transitionT);
-      this.fov = lerp(1.16, 1.02, this.shatter);
+      this.fov = lerp(1.16, HALL_FOV_RAD, this.shatter);
       speed = 1.85 * (1 - this.shatter * 0.5);
       if (this.transitionT >= 1) {
         this.shatter = 0;
@@ -653,9 +925,10 @@ export class PavilionStore {
         this.transitionT = 0;
       }
     } else if (this.transitionPhase === "return_hall") {
-      this.transitionT = Math.min(1, this.transitionT + dt / 0.45);
+      this.transitionT = Math.min(1, this.transitionT + dt / 0.48);
       const blend = smoothstep(0, 1, this.transitionT);
       this.wHall = blend;
+      this.wPrism *= 1 - blend;
       this.wOcean *= 1 - blend;
       this.wSurge *= 1 - blend;
       this.wAfterglow *= 1 - blend;
@@ -665,6 +938,7 @@ export class PavilionStore {
         this.pendingZone = null;
         this.transitionPhase = "idle";
         this.transitionT = 0;
+        this.wPrism = 0;
         this.wHall = 1;
         this.wOcean = 0;
         this.wSurge = 0;
@@ -684,12 +958,7 @@ export class PavilionStore {
       }
     }
 
-    // 3. Update ZONE 01 specimen callout timer
-    if (this.wOcean > 0.5 && this.specimenTimer > 0) {
-      this.specimenTimer = Math.max(0, this.specimenTimer - dt);
-    }
-
-    // 4. Update ZONE 02 (32K SURGE) crystal cores & combo
+    // 3. Update ZONE 02 (32K SURGE) crystal cores & combo
     if (this.wSurge > 0.4) {
       if (this.surgeComboTimer > 0) {
         this.surgeComboTimer -= dt;
@@ -719,7 +988,6 @@ export class PavilionStore {
           continue;
         }
 
-        // Gentle orbital drift inside arena
         c.x += c.vx * dt;
         c.y += c.vy * dt;
         if (c.x < 0.14 || c.x > 0.86) c.vx = -c.vx;
@@ -727,7 +995,6 @@ export class PavilionStore {
         c.x = clamp(c.x, 0.14, 0.86);
         c.y = clamp(c.y, 0.16, 0.84);
 
-        // Check pulse shockwave hits!
         for (const p of this.pulses) {
           if (!p.active || p.force < 0.18) continue;
           const dist = Math.hypot((c.x - p.x) * aspect, c.y - p.y);
@@ -747,11 +1014,11 @@ export class PavilionStore {
       }
     }
 
-    // 5. Smooth Light Room Day <-> 2550K Night mood
+    // 4. Smooth Light Room Day <-> 2550K Night mood
     const targetMood = this.roomNightTarget ? 1.0 : 0.0;
     this.roomMood += (targetMood - this.roomMood) * (1 - Math.exp(-dt * 4.5));
 
-    // 6. Project 3D hall portals to 2D screen coordinates
+    // 5. Project 3D hall portals purely for direct canvas click & GPU hover-lighting (ZERO HTML plates!)
     this.lastProjectedPortals = this.projectPortals(aspect, viewW, viewH);
 
     const isShattering = this.shatter > 0.004 && this.shatter < 0.992;
@@ -772,6 +1039,12 @@ export class PavilionStore {
       camPitch: this.camPitch,
       zoneWeights0: [this.wHall, this.wOcean, this.wSurge, this.wAfterglow],
       zoneWeights1: [this.wLightRoom, this.shatter, this.hoverPortalIdx, this.surgeOverdrive],
+      prismWeight: this.wPrism,
+      prismYaw: this.prismYaw,
+      prismPitch: this.prismPitch,
+      prismAlign: this.prismAlign,
+      prismAligned: this.prismAligned,
+      hasWalkedInHall: this.hasWalkedInHall,
       hoverPortalIdx: this.hoverPortalIdx,
       pointerX: this.smoothPtrX,
       pointerY: this.smoothPtrY,
@@ -788,12 +1061,6 @@ export class PavilionStore {
       mapOpen: this.mapOpen,
       soundEnabled: this.audio.isEnabled,
       projectedPortals: this.lastProjectedPortals,
-      specimenTag: {
-        visible: this.wOcean > 0.7 && this.specimenTimer > 0.05 && !this.mapOpen,
-        opacity: clamp(this.specimenTimer / 1.2, 0, 1),
-        x: this.specimenX,
-        y: this.specimenY,
-      },
     };
   }
 }
