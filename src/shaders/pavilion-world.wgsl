@@ -194,7 +194,7 @@ fn sample_shatter_glass_wall(uv: vec2f, aspect: f32, time: f32) -> vec3f {
 @fragment
 fn fs_main(@location(0) uv: vec2f) -> @location(0) vec4f {
   let time = u.time_aspect_fov_speed.x;
-  let aspect = max(0.5, u.time_aspect_fov_speed.y);
+  let aspect = max(0.32, u.time_aspect_fov_speed.y);
   let fov = u.time_aspect_fov_speed.z;
   let speed = u.time_aspect_fov_speed.w;
 

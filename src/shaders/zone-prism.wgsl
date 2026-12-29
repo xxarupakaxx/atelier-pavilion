@@ -316,11 +316,13 @@ export fn renderPrismZone(
   let up = cross(right, fwd);
 
   let ndc = vec2f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
-  let tanHalfFov = 0.44;
+  // Portrait-adaptive FOV: keeps 0.44 on desktop landscape while fitting all 9 scattered RGB layers on portrait phones
+  let tanHalfFov = max(0.44, 0.60 / max(aspect, 0.32));
+  let fovScale = tanHalfFov / 0.44;
   let rd = normalize(fwd + right * (ndc.x * aspect * tanHalfFov) + up * (ndc.y * tanHalfFov));
 
   // 1. Serene obsidian optical studio atmosphere
-  let rad = length(ndc * vec2f(aspect, 1.0));
+  let rad = length(ndc * vec2f(aspect, 1.0)) * fovScale;
   var col = mix(vec3f(0.018, 0.022, 0.036), vec3f(0.005, 0.007, 0.014), clamp(rad * 0.65, 0.0, 1.0));
 
   // Subtle architectural alignment crosshair ring on back optical wall (converges as align -> 1)
@@ -381,7 +383,7 @@ export fn renderPrismZone(
 
   // 5. Resonant RGB alignment lock pulse wave
   if (pulse0.w > 0.001) {
-    let dVec = (uv - pulse0.xy) * vec2f(aspect, 1.0);
+    let dVec = (uv - pulse0.xy) * vec2f(aspect, 1.0) * fovScale;
     let d = length(dVec);
     let rR = exp(-pow((d - pulse0.z * 1.04) * 58.0, 2.0));
     let rG = exp(-pow((d - pulse0.z * 1.00) * 58.0, 2.0));

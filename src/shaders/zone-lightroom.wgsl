@@ -494,7 +494,7 @@ export fn renderLightRoomZone(
   let camRight = normalize(cross(camFwd, vec3f(0.0, 1.0, 0.0)));
   let camUp = cross(camRight, camFwd);
 
-  let tanHalfFov = 0.44;
+  let tanHalfFov = clamp(0.42 / max(aspect, 0.32), 0.44, 0.92);
   let ndc = vec2f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
   let rd = normalize(
     camFwd +

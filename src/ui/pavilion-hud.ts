@@ -7,6 +7,7 @@ export interface HudCallbacks {
   onToggleMap: () => void;
   onToggleSound: () => void;
   onToggleRoomLight: () => void;
+  onTouchMove: (dir: "forward" | "backward", active: boolean) => void;
 }
 
 const ZONE_LABELS: Record<ZoneId, string> = {
@@ -35,6 +36,10 @@ export class PavilionHud {
 
   private readonly hallGuide: HTMLElement;
   private readonly oceanHint: HTMLElement;
+  private readonly touchWalkDock: HTMLElement;
+  private readonly touchFwdBtn: HTMLButtonElement;
+  private readonly touchFwdLabel: HTMLElement;
+  private readonly touchBackBtn: HTMLButtonElement;
   private readonly surgeHud: HTMLElement;
   private readonly surgeScoreEl: HTMLElement;
   private readonly surgeComboEl: HTMLElement;
@@ -75,18 +80,35 @@ export class PavilionHud {
         <div class="prism-hairline" aria-hidden="true">
           <div class="prism-hairline-fill" data-role="prism-fill"></div>
         </div>
-        <div class="prism-prompt" data-role="prism-prompt">DRAG OR ←→↑↓ TO ALIGN RGB LAYERS</div>
+        <div class="prism-prompt" data-role="prism-prompt">
+          <span class="hint-desktop">DRAG OR ←→↑↓ TO ALIGN RGB LAYERS</span>
+          <span class="hint-touch">DRAG TO ALIGN RGB LAYERS</span>
+        </div>
         <button type="button" class="prism-enter-link" data-role="prism-enter" hidden>
           ARUPAKA ALIGNED · ENTER MAIN HALL ↗
         </button>
       </div>
 
       <div class="hall-guide" data-role="hall-guide" hidden>
-        ↑↓←→ WALK · DRAG LOOK · WALK INTO PORTAL
+        <span class="hint-desktop">↑↓←→ WALK · DRAG LOOK · WALK INTO PORTAL</span>
+        <span class="hint-touch">DRAG LOOK · TAP PORTAL</span>
       </div>
 
       <div class="exhibit-whisper" data-role="ocean-hint" hidden>
-        ↑↓←→ SWIM · DRAG LOOK · CLICK FOR CAUSTIC RIPPLE
+        <span class="hint-desktop">↑↓←→ SWIM · DRAG LOOK · CLICK FOR CAUSTIC RIPPLE</span>
+        <span class="hint-touch">DRAG LOOK · TAP FOR RIPPLE</span>
+      </div>
+
+      <div class="touch-walk-dock" data-role="touch-walk-dock" aria-label="Touch movement controls" hidden>
+        <button type="button" class="touch-move-link" data-role="touch-fwd" aria-label="Move forward">
+          <span class="touch-arrow" aria-hidden="true">↑</span>
+          <span data-role="touch-fwd-label">WALK</span>
+        </button>
+        <span class="hud-sep" aria-hidden="true">/</span>
+        <button type="button" class="touch-move-link" data-role="touch-back" aria-label="Move backward">
+          <span class="touch-arrow" aria-hidden="true">↓</span>
+          <span>BACK</span>
+        </button>
       </div>
 
       <div class="surge-hud" data-role="surge-hud" hidden>
@@ -100,18 +122,22 @@ export class PavilionHud {
             <span class="surge-bar"><span class="surge-bar-fill" data-role="surge-bar-fill"></span></span>
           </span>
         </div>
-        <div class="surge-sub">MOVE TO VORTEX · CLICK OR SPACE TO PULSE</div>
+        <div class="surge-sub">
+          <span class="hint-desktop">MOVE TO VORTEX · CLICK OR SPACE TO PULSE</span>
+          <span class="hint-touch">DRAG VORTEX · TAP TO PULSE</span>
+        </div>
       </div>
 
       <div class="exhibit-whisper" data-role="afterglow-hint" hidden>
-        CLICK SKY OR OCEAN FOR OPTICAL WAVE
+        <span class="hint-desktop">CLICK SKY OR OCEAN FOR OPTICAL WAVE</span>
+        <span class="hint-touch">TAP SKY OR OCEAN FOR OPTICAL WAVE</span>
       </div>
 
       <div class="lightroom-hud" data-role="lightroom-hud" hidden>
         <div class="lr-split-marker" data-role="lr-split-marker" aria-hidden="true">‹ ›</div>
         <div class="lr-labels">
           <span class="lr-text">RAW AR</span>
-          <button type="button" class="nav-link lr-toggle-link" data-role="lr-toggle">2550K NIGHT [L]</button>
+          <button type="button" class="nav-link lr-toggle-link" data-role="lr-toggle">2550K NIGHT</button>
           <span class="lr-text" data-role="lr-right-label">VGPU RELIGHT · 2550K</span>
         </div>
       </div>
@@ -124,7 +150,7 @@ export class PavilionHud {
               <div class="map-kicker">ARCHITECTURAL FLOOR PLAN &amp; PROFILE</div>
               <h1 class="map-heading">${CREATOR_INFO.pavilionTitle}</h1>
             </div>
-            <button type="button" class="map-close-link" data-role="map-close">CLOSE [ESC]</button>
+            <button type="button" class="map-close-link" data-role="map-close">CLOSE <span class="kbd-only">[ESC]</span></button>
           </div>
 
           <div class="map-grid">
@@ -246,6 +272,10 @@ export class PavilionHud {
 
     this.hallGuide = this.q("[data-role='hall-guide']");
     this.oceanHint = this.q("[data-role='ocean-hint']");
+    this.touchWalkDock = this.q("[data-role='touch-walk-dock']");
+    this.touchFwdBtn = this.q<HTMLButtonElement>("[data-role='touch-fwd']");
+    this.touchFwdLabel = this.q("[data-role='touch-fwd-label']");
+    this.touchBackBtn = this.q<HTMLButtonElement>("[data-role='touch-back']");
     this.surgeHud = this.q("[data-role='surge-hud']");
     this.surgeScoreEl = this.q("[data-role='surge-score']");
     this.surgeComboEl = this.q("[data-role='surge-combo']");
@@ -277,6 +307,32 @@ export class PavilionHud {
       ev.stopPropagation();
       this.cb.onToggleRoomLight();
     });
+
+    const bindTouchHold = (btn: HTMLButtonElement, dir: "forward" | "backward") => {
+      const release = () => {
+        btn.dataset.pressed = "false";
+        this.cb.onTouchMove(dir, false);
+      };
+      btn.addEventListener("pointerdown", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        try {
+          btn.setPointerCapture(ev.pointerId);
+        } catch {
+          // Ignore pointer capture errors on synthetic events
+        }
+        btn.dataset.pressed = "true";
+        this.cb.onTouchMove(dir, true);
+      });
+      btn.addEventListener("pointerup", (ev) => {
+        ev.stopPropagation();
+        release();
+      });
+      btn.addEventListener("pointercancel", release);
+      btn.addEventListener("lostpointercapture", release);
+    };
+    bindTouchHold(this.touchFwdBtn, "forward");
+    bindTouchHold(this.touchBackBtn, "backward");
 
     this.q("[data-role='map-close']").addEventListener("click", (ev) => {
       ev.stopPropagation();
@@ -362,11 +418,18 @@ export class PavilionHud {
     }
 
     // ZONE 01: DIVE TO BLUE (zero floating turtle card!)
-    this.oceanHint.hidden = !(
+    const inOcean =
       snap.activeZone === "ocean" &&
       snap.zoneWeights0[1] > 0.7 &&
-      !snap.mapOpen
-    );
+      !snap.mapOpen;
+    this.oceanHint.hidden = !inOcean;
+
+    // Touch-only ultra-thin hairline movement dock (CSS hides strictly on desktop > 820px / fine pointer)
+    const showTouchDock = (inHall || inOcean) && !snap.isShattering && snap.pendingZone === null;
+    this.touchWalkDock.hidden = !showTouchDock;
+    if (showTouchDock) {
+      this.touchFwdLabel.textContent = inOcean ? "SWIM" : "WALK";
+    }
 
     // ZONE 02: 32K SURGE frameless numeric telemetry
     const inSurge =
@@ -398,9 +461,9 @@ export class PavilionHud {
       this.lightroomRightLabel.textContent = snap.roomNightTarget
         ? "VGPU RELIGHT · 2550K"
         : "VGPU RELIGHT · DAYLIGHT";
-      this.lightroomToggleBtn.textContent = snap.roomNightTarget
-        ? "2550K NIGHT [L]"
-        : "DAYLIGHT [L]";
+      this.lightroomToggleBtn.innerHTML = snap.roomNightTarget
+        ? '2550K NIGHT <span class="kbd-only">[L]</span>'
+        : 'DAYLIGHT <span class="kbd-only">[L]</span>';
     }
 
     // MAP / INFO Modal

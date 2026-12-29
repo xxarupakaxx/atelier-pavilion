@@ -573,7 +573,7 @@ export fn renderOceanZone(
   let up = cross(right, fwd);
 
   let ndc = vec2f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
-  let tanHalfFov = 0.55;
+  let tanHalfFov = clamp(0.46 / max(aspect, 0.32), 0.55, 0.98);
   let rd = normalize(fwd + right * (ndc.x * aspect * tanHalfFov) + up * (ndc.y * tanHalfFov));
 
   var col = render_ocean_backdrop(ro, rd, uv, aspect, time, ptr);

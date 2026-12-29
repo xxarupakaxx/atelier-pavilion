@@ -39,7 +39,7 @@ fn vs_main(
   var out: VsOut;
 
   let time = u.time_aspect_fov_speed.x;
-  let aspect = max(0.5, u.time_aspect_fov_speed.y);
+  let aspect = max(0.32, u.time_aspect_fov_speed.y);
   let fov = u.time_aspect_fov_speed.z;
   let forwardSpeed = u.time_aspect_fov_speed.w;
 

@@ -79,6 +79,12 @@ function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));
 }
 
+function hallBaseFov(aspect: number): number {
+  if (aspect >= 1.0) return HALL_FOV_RAD;
+  const desiredTan = clamp(0.45 / Math.max(aspect, 0.32), Math.tan(HALL_FOV_RAD * 0.5), 0.98);
+  return 2 * Math.atan(desiredTan);
+}
+
 function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * t;
 }
@@ -125,11 +131,15 @@ export class PavilionStore {
   private readonly keysDown = new Set<string>();
   private isDraggingView = false;
   private isDraggingSplit = false;
+  private isDraggingSurge = false;
   private dragMoved = false;
   private lastDragX = 0;
   private lastDragY = 0;
-  private downX = 0;
-  private downY = 0;
+  private downClientX = 0;
+  private downClientY = 0;
+  private downPointerType = "mouse";
+  private lastPointerType = "mouse";
+  private lastAspect = 1.6;
 
   // Blended zone weights
   private wPrism = 1;
@@ -213,6 +223,14 @@ export class PavilionStore {
 
   toggleMap(force?: boolean): void {
     this.mapOpen = typeof force === "boolean" ? force : !this.mapOpen;
+    if (this.mapOpen) {
+      this.clearTouchMoveKeys();
+    }
+  }
+
+  private clearTouchMoveKeys(): void {
+    this.keysDown.delete("TouchForward");
+    this.keysDown.delete("TouchBackward");
   }
 
   toggleRoomLight(): void {
@@ -255,7 +273,7 @@ export class PavilionStore {
       this.basePitch = -0.02;
       this.camYaw = 0;
       this.camPitch = -0.02;
-      this.fov = HALL_FOV_RAD;
+      this.fov = hallBaseFov(this.lastAspect);
     } else if (zone === "ocean") {
       this.camPos = [...OCEAN_SPAWN_POS];
       this.baseYaw = 0;
@@ -275,6 +293,7 @@ export class PavilionStore {
 
   enterZone(zone: ExhibitId, immediate = false): void {
     this.mapOpen = false;
+    this.clearTouchMoveKeys();
     this.frozenShatter = null;
     const spec = PORTAL_ZONES.find((z) => z.id === zone);
     if (!spec) return;
@@ -348,6 +367,7 @@ export class PavilionStore {
 
   returnToHall(immediate = false): void {
     this.mapOpen = false;
+    this.clearTouchMoveKeys();
     this.frozenShatter = null;
     if (this.activeZone === "hall" && this.transitionPhase === "idle") {
       return;
@@ -395,7 +415,7 @@ export class PavilionStore {
     this.firePulse(0.5, 0.5, 1.0);
   }
 
-  handlePointerMove(nx: number, ny: number): void {
+  handlePointerMove(nx: number, ny: number, clientX = nx * 1000, clientY = ny * 1000): void {
     this.pointerX = clamp(nx, 0, 1);
     this.pointerY = clamp(ny, 0, 1);
 
@@ -404,12 +424,23 @@ export class PavilionStore {
       return;
     }
 
+    const moveThresholdPx = this.downPointerType === "touch" ? 12 : 7;
+    if (
+      (this.isDraggingView || this.isDraggingSurge) &&
+      Math.hypot(clientX - this.downClientX, clientY - this.downClientY) > moveThresholdPx
+    ) {
+      this.dragMoved = true;
+    }
+
+    if (this.isDraggingSurge && this.activeZone === "surge") {
+      this.lastDragX = this.pointerX;
+      this.lastDragY = this.pointerY;
+      return;
+    }
+
     if (this.isDraggingView && this.transitionPhase === "idle") {
       const dx = nx - this.lastDragX;
       const dy = ny - this.lastDragY;
-      if (Math.hypot(nx - this.downX, ny - this.downY) > 0.012) {
-        this.dragMoved = true;
-      }
 
       if (this.activeZone === "prism") {
         // Orbit around the 3D RGB light sculpture!
@@ -432,13 +463,21 @@ export class PavilionStore {
     }
   }
 
-  handlePointerDown(nx: number, ny: number): void {
+  handlePointerDown(
+    nx: number,
+    ny: number,
+    clientX = nx * 1000,
+    clientY = ny * 1000,
+    pointerType = "mouse"
+  ): void {
     this.pointerX = clamp(nx, 0, 1);
     this.pointerY = clamp(ny, 0, 1);
     this.lastDragX = this.pointerX;
     this.lastDragY = this.pointerY;
-    this.downX = this.pointerX;
-    this.downY = this.pointerY;
+    this.downClientX = clientX;
+    this.downClientY = clientY;
+    this.downPointerType = pointerType;
+    this.lastPointerType = pointerType;
     this.dragMoved = false;
 
     if (this.mapOpen) return;
@@ -465,7 +504,12 @@ export class PavilionStore {
     }
 
     if (this.activeZone === "surge") {
-      this.fireSurgePulse(this.pointerX, this.pointerY);
+      if (pointerType === "touch") {
+        // Touch: drag steers 32K vortex smoothly, short tap fires shockwave pulse on pointerup
+        this.isDraggingSurge = true;
+      } else {
+        this.fireSurgePulse(this.pointerX, this.pointerY);
+      }
       return;
     }
 
@@ -476,11 +520,20 @@ export class PavilionStore {
   }
 
   handlePointerUp(): void {
-    const wasClick = this.isDraggingView && !this.dragMoved && !this.mapOpen && this.transitionPhase === "idle";
+    const wasViewClick =
+      this.isDraggingView && !this.dragMoved && !this.mapOpen && this.transitionPhase === "idle";
+    const wasSurgeTap =
+      this.isDraggingSurge && !this.dragMoved && !this.mapOpen && this.transitionPhase === "idle";
     this.isDraggingView = false;
     this.isDraggingSplit = false;
+    this.isDraggingSurge = false;
 
-    if (!wasClick) return;
+    if (wasSurgeTap && this.activeZone === "surge") {
+      this.fireSurgePulse(this.pointerX, this.pointerY);
+      return;
+    }
+
+    if (!wasViewClick) return;
 
     if (this.activeZone === "hall") {
       const hitPortal = this.hitTestPortal(this.pointerX, this.pointerY);
@@ -544,10 +597,12 @@ export class PavilionStore {
   }
 
   private hitTestPortal(nx: number, ny: number): ProjectedPortal | null {
+    const padX = this.downPointerType === "touch" ? 0.62 : 0.55;
+    const padY = this.downPointerType === "touch" ? 0.62 : 0.58;
     for (const p of this.lastProjectedPortals) {
       if (!p.visible) continue;
-      const hw = (p.widthPx / Math.max(1, window.innerWidth)) * 0.55;
-      const hh = (p.heightPx / Math.max(1, window.innerHeight)) * 0.58;
+      const hw = (p.widthPx / Math.max(1, window.innerWidth)) * padX;
+      const hh = (p.heightPx / Math.max(1, window.innerHeight)) * padY;
       if (Math.abs(nx - p.x) <= hw && Math.abs(ny - p.y) <= hh) {
         return p;
       }
@@ -703,6 +758,8 @@ export class PavilionStore {
   tick(dt: number, viewW: number, viewH: number): PavilionSnapshot {
     this.time += dt;
     const aspect = viewW / Math.max(1, viewH);
+    this.lastAspect = aspect;
+    const baseHallFov = hallBaseFov(aspect);
 
     // Smooth pointer & velocity
     const prevX = this.smoothPtrX;
@@ -787,11 +844,19 @@ export class PavilionStore {
 
         let mx = 0;
         let mz = 0;
-        if (this.keysDown.has("KeyW") || this.keysDown.has("ArrowUp")) {
+        if (
+          this.keysDown.has("KeyW") ||
+          this.keysDown.has("ArrowUp") ||
+          this.keysDown.has("TouchForward")
+        ) {
           mx += fwdX;
           mz += fwdZ;
         }
-        if (this.keysDown.has("KeyS") || this.keysDown.has("ArrowDown")) {
+        if (
+          this.keysDown.has("KeyS") ||
+          this.keysDown.has("ArrowDown") ||
+          this.keysDown.has("TouchBackward")
+        ) {
           mx -= fwdX;
           mz -= fwdZ;
         }
@@ -825,11 +890,12 @@ export class PavilionStore {
           this.camPos[1] = lerp(this.camPos[1], 1.62, 1 - Math.exp(-dt * 8));
         }
 
-        const parallaxYaw = this.isDraggingView ? 0 : (this.smoothPtrX - 0.5) * 0.09;
-        const parallaxPitch = this.isDraggingView ? 0 : (0.5 - this.smoothPtrY) * 0.045;
+        const useParallax = !this.isDraggingView && this.lastPointerType !== "touch";
+        const parallaxYaw = useParallax ? (this.smoothPtrX - 0.5) * 0.09 : 0;
+        const parallaxPitch = useParallax ? (0.5 - this.smoothPtrY) * 0.045 : 0;
         this.camYaw = lerp(this.camYaw, this.baseYaw + parallaxYaw, 1 - Math.exp(-dt * 10));
         this.camPitch = lerp(this.camPitch, clamp(this.basePitch + parallaxPitch, -0.45, 0.55), 1 - Math.exp(-dt * 10));
-        this.fov = lerp(this.fov, HALL_FOV_RAD, 1 - Math.exp(-dt * 7));
+        this.fov = lerp(this.fov, baseHallFov, 1 - Math.exp(-dt * 7));
       } else if (this.activeZone === "ocean" && !this.mapOpen) {
         // Free underwater swimming & 360-look (look up to Snell's window, down to coral seabed!)
         const turnInput =
@@ -839,8 +905,16 @@ export class PavilionStore {
           this.baseYaw += turnInput * 1.25 * dt;
         }
         const swimFwd =
-          (this.keysDown.has("KeyW") || this.keysDown.has("ArrowUp") ? 1 : 0) -
-          (this.keysDown.has("KeyS") || this.keysDown.has("ArrowDown") ? 1 : 0);
+          (this.keysDown.has("KeyW") ||
+          this.keysDown.has("ArrowUp") ||
+          this.keysDown.has("TouchForward")
+            ? 1
+            : 0) -
+          (this.keysDown.has("KeyS") ||
+          this.keysDown.has("ArrowDown") ||
+          this.keysDown.has("TouchBackward")
+            ? 1
+            : 0);
         const swimStrafe =
           (this.keysDown.has("KeyD") ? 1 : 0) -
           (this.keysDown.has("KeyA") ? 1 : 0);
@@ -857,8 +931,9 @@ export class PavilionStore {
           speed = 0.45;
         }
 
-        const parallaxYaw = this.isDraggingView ? 0 : (this.smoothPtrX - 0.5) * 0.16;
-        const parallaxPitch = this.isDraggingView ? 0 : (0.5 - this.smoothPtrY) * 0.11;
+        const useParallax = !this.isDraggingView && this.lastPointerType !== "touch";
+        const parallaxYaw = useParallax ? (this.smoothPtrX - 0.5) * 0.16 : 0;
+        const parallaxPitch = useParallax ? (0.5 - this.smoothPtrY) * 0.11 : 0;
         this.camYaw = lerp(this.camYaw, this.baseYaw + parallaxYaw, 1 - Math.exp(-dt * 8));
         this.camPitch = lerp(this.camPitch, clamp(this.basePitch + parallaxPitch, -0.72, 0.76), 1 - Math.exp(-dt * 8));
       }
@@ -872,7 +947,7 @@ export class PavilionStore {
       this.camPos[2] = lerp(this.camStartPos[2], this.camTargetPos[2], ease);
       this.camYaw = lerp(this.camStartYaw, this.camTargetYaw, ease);
       this.camPitch = lerp(this.camPitch, 0.0, ease);
-      this.fov = lerp(HALL_FOV_RAD, targetIsSurge ? 1.14 : 1.24, ease);
+      this.fov = lerp(baseHallFov, targetIsSurge ? baseHallFov + 0.08 : baseHallFov + 0.18, ease);
       speed = 1.45;
 
       if (!targetIsSurge) {
@@ -916,7 +991,7 @@ export class PavilionStore {
     } else if (this.transitionPhase === "shatter") {
       this.transitionT = Math.min(1, this.transitionT + dt / 1.18);
       this.shatter = smoothstep(0, 1, this.transitionT);
-      this.fov = lerp(1.16, HALL_FOV_RAD, this.shatter);
+      this.fov = lerp(baseHallFov + 0.10, baseHallFov, this.shatter);
       speed = 1.85 * (1 - this.shatter * 0.5);
       if (this.transitionT >= 1) {
         this.shatter = 0;

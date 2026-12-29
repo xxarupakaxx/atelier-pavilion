@@ -19,6 +19,14 @@ declare global {
   }
 }
 
+function escapeHtml(raw: string): string {
+  return raw
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
 function showFallback(reason: string): void {
   const el = document.getElementById("fallback-root");
   const hud = document.getElementById("hud-root");
@@ -26,16 +34,76 @@ function showFallback(reason: string): void {
   if (!el) return;
   el.hidden = false;
   el.innerHTML = `
-    <div class="fallback-card">
-      <h1>${CREATOR_INFO.pavilionTitle}</h1>
-      <p>This interactive digital pavilion requires <strong>WebGPU</strong> to run real-time WGSL 3D raymarching and 32,768 Compute Shader particles.</p>
-      <p>Please open in a WebGPU-enabled browser (Chrome, Edge, or Safari 18+ with WebGPU enabled).</p>
-      <p style="font-size:12px;color:#94a3b8;">Detail: ${reason}</p>
-      <div class="fallback-links">
-        <a href="${CREATOR_INFO.githubUrl}" target="_blank" rel="noopener noreferrer">GitHub (${CREATOR_INFO.githubLabel}) ↗</a>
-        <a href="${CREATOR_INFO.xUrl}" target="_blank" rel="noopener noreferrer">X (${CREATOR_INFO.xLabel}) ↗</a>
+    <main class="fallback-card" role="main" aria-label="Yoshiki Atelier Pavilion WebGPU notice and creator profile">
+      <div class="fallback-top">
+        <div class="fallback-emblem" aria-hidden="true">
+          <svg viewBox="0 0 16 16" width="38" height="38" shape-rendering="crispEdges">
+            <rect width="16" height="16" fill="#aae167" />
+            <polygon points="5,2 8,4 11,2 11,5 5,5" fill="#f9f15f" />
+            <circle cx="8" cy="9.5" r="4.8" fill="#cb80b7" />
+            <circle cx="6.2" cy="9.2" r="1.3" fill="#050507" />
+            <circle cx="9.8" cy="9.2" r="1.3" fill="#050507" />
+            <circle cx="6.4" cy="9.0" r="0.5" fill="#ffffff" />
+            <circle cx="9.6" cy="9.0" r="0.5" fill="#ffffff" />
+          </svg>
+        </div>
+        <div>
+          <div class="fallback-kicker">YOSHIKI ATELIER · xxarupakaxx.dev</div>
+          <h1 class="fallback-title">${CREATOR_INFO.pavilionTitle}</h1>
+        </div>
       </div>
-    </div>
+
+      <div class="fallback-rgb-rule" aria-hidden="true"></div>
+
+      <section class="fallback-notice">
+        <p class="fallback-lead">
+          この空間パビリオンは、リアルタイム WGSL 3D レイマーチングと 32,768 Compute 粒子を描画するため
+          <strong>WebGPU</strong> 対応ブラウザが必要です。
+        </p>
+        <p class="fallback-sub">
+          This interactive 3D digital art pavilion runs pure WebGPU shaders. Please visit from a supported browser to enter the space:
+        </p>
+        <ul class="fallback-browsers">
+          <li><span>iOS / iPadOS</span><strong>Safari 26+ (iOS 26)</strong></li>
+          <li><span>macOS / Windows</span><strong>Chrome · Edge · Safari 26+</strong></li>
+          <li><span>Android</span><strong>Latest Chrome</strong></li>
+        </ul>
+      </section>
+
+      <section class="fallback-profile" aria-label="Creator profile">
+        <div class="fallback-section-label">CREATOR</div>
+        <div class="fallback-monogram">${CREATOR_INFO.monogram}</div>
+        <dl class="creator-meta fallback-meta">
+          <div class="meta-row">
+            <dt>Now</dt>
+            <dd>${CREATOR_INFO.now}</dd>
+          </div>
+          <div class="meta-row">
+            <dt>Previously</dt>
+            <dd>${CREATOR_INFO.previously}</dd>
+          </div>
+          <div class="meta-row">
+            <dt>Roots</dt>
+            <dd>${CREATOR_INFO.roots}</dd>
+          </div>
+        </dl>
+
+        <div class="creator-links fallback-links">
+          <a class="ext-link" href="${CREATOR_INFO.githubUrl}" target="_blank" rel="noopener noreferrer">
+            <span>GitHub</span>
+            <span class="ext-handle">${CREATOR_INFO.githubLabel} ↗</span>
+          </a>
+          <a class="ext-link" href="${CREATOR_INFO.xUrl}" target="_blank" rel="noopener noreferrer">
+            <span>X</span>
+            <span class="ext-handle">${CREATOR_INFO.xLabel} ↗</span>
+          </a>
+        </div>
+      </section>
+
+      <footer class="fallback-footnote">
+        STATUS: ${escapeHtml(reason)}
+      </footer>
+    </main>
   `;
 }
 
@@ -56,6 +124,8 @@ async function bootstrap(): Promise<void> {
     onToggleMap: () => store.toggleMap(),
     onToggleSound: () => store.toggleSound(),
     onToggleRoomLight: () => store.toggleRoomLight(),
+    onTouchMove: (dir, active) =>
+      store.setKey(dir === "forward" ? "TouchForward" : "TouchBackward", active),
   });
 
   window.__PAVILION__ = {
@@ -82,20 +152,30 @@ async function bootstrap(): Promise<void> {
     ev.clientY / Math.max(1, window.innerHeight),
   ];
 
+  let activePointerId: number | null = null;
+
   canvas.addEventListener("pointermove", (ev) => {
+    if (activePointerId !== null && ev.pointerId !== activePointerId) return;
     const [nx, ny] = normPos(ev);
-    store.handlePointerMove(nx, ny);
+    store.handlePointerMove(nx, ny, ev.clientX, ev.clientY);
   });
 
   canvas.addEventListener("pointerdown", (ev) => {
-    if (ev.button !== 0) return;
+    if (ev.pointerType !== "touch" && ev.button !== 0) return;
+    if (activePointerId !== null && ev.pointerId !== activePointerId) return;
+    activePointerId = ev.pointerId;
     const [nx, ny] = normPos(ev);
-    store.handlePointerDown(nx, ny);
+    store.handlePointerDown(nx, ny, ev.clientX, ev.clientY, ev.pointerType);
   });
 
-  window.addEventListener("pointerup", () => {
+  const endPointer = (ev: PointerEvent) => {
+    if (activePointerId !== null && ev.pointerId !== activePointerId) return;
+    activePointerId = null;
     store.handlePointerUp();
-  });
+  };
+
+  window.addEventListener("pointerup", endPointer);
+  window.addEventListener("pointercancel", endPointer);
 
   window.addEventListener("keydown", (ev) => {
     if (

@@ -105,7 +105,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
   let time = u.time_dt_speed_aspect.x;
   let dt = clamp(u.time_dt_speed_aspect.y, 0.001, 0.045);
   let forwardSpeed = u.time_dt_speed_aspect.z;
-  let aspect = max(0.5, u.time_dt_speed_aspect.w);
+  let aspect = max(0.32, u.time_dt_speed_aspect.w);
 
   let wHall = u.zoneWeights0.x;
   let wOcean = u.zoneWeights0.y;

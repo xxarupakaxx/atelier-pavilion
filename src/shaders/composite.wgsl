@@ -38,7 +38,7 @@ fn tonemapPrismFaithful(c: vec3f) -> vec3f {
 @fragment
 fn fs_main(@location(0) uv: vec2f) -> @location(0) vec4f {
   let time = u.time_aspect_bloom_chroma.x;
-  let aspect = max(0.5, u.time_aspect_bloom_chroma.y);
+  let aspect = max(0.32, u.time_aspect_bloom_chroma.y);
   let bloomAmt = u.time_aspect_bloom_chroma.z;
   let chromaScale = u.time_aspect_bloom_chroma.w;
 

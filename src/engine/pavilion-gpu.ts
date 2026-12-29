@@ -135,7 +135,11 @@ export class PavilionGpuEngine {
       console.error("[vgpu]", err);
     });
 
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const isCompactTouch =
+      typeof window !== "undefined" &&
+      (window.matchMedia?.("(pointer: coarse)").matches ||
+        Math.min(window.innerWidth, window.innerHeight) <= 820);
+    const dpr = Math.min(window.devicePixelRatio || 1, isCompactTouch ? 1.5 : 2);
     const width = Math.max(320, Math.round(canvas.clientWidth * dpr));
     const height = Math.max(240, Math.round(canvas.clientHeight * dpr));
     canvas.width = width;
