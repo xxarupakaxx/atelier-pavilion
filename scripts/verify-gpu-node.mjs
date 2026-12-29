@@ -1,0 +1,483 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { deflateSync } from "node:zlib";
+import { init, compute, draw, effect, frame, sampler, storage, target } from "vgpu/node";
+import { resolveShader } from "@vgpu/wgsl/runtime";
+import { prepareShader } from "@vgpu/wgsl/prepare";
+
+const PARTICLE_COUNT = 32768;
+const WORKGROUP_SIZE = 128;
+const STRIDE = 8;
+
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i += 1) {
+    c ^= buf[i];
+    for (let k = 0; k < 8; k += 1) {
+      c = (c >>> 1) ^ (0xedb88320 & -(c & 1));
+    }
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type, data) {
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(data.length, 0);
+  const typeBuf = Buffer.from(type, "ascii");
+  const body = Buffer.concat([typeBuf, data]);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(body), 0);
+  return Buffer.concat([len, body, crc]);
+}
+
+function encodePngRgba(width, height, rgba) {
+  const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 6;
+  const stride = width * 4;
+  const raw = Buffer.alloc((stride + 1) * height);
+  for (let y = 0; y < height; y += 1) {
+    raw[y * (stride + 1)] = 0;
+    Buffer.from(rgba.buffer, rgba.byteOffset + y * stride, stride).copy(
+      raw,
+      y * (stride + 1) + 1
+    );
+  }
+  const idat = deflateSync(raw, { level: 6 });
+  return Buffer.concat([
+    sig,
+    pngChunk("IHDR", ihdr),
+    pngChunk("IDAT", idat),
+    pngChunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+function pixelStats(rgba) {
+  const count = rgba.length / 4;
+  let sumR = 0;
+  let sumG = 0;
+  let sumB = 0;
+  let sumL = 0;
+  let nonBlack = 0;
+  for (let i = 0; i < rgba.length; i += 4) {
+    const r = rgba[i];
+    const g = rgba[i + 1];
+    const b = rgba[i + 2];
+    sumR += r;
+    sumG += g;
+    sumB += b;
+    sumL += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    if (r + g + b > 6) nonBlack += 1;
+  }
+  return {
+    meanRgb: [+(sumR / count).toFixed(1), +(sumG / count).toFixed(1), +(sumB / count).toFixed(1)],
+    meanLuma: +(sumL / count).toFixed(1),
+    nonBlackRatio: +(nonBlack / count).toFixed(4),
+  };
+}
+
+function meanAbsDiff(a, b) {
+  let diff = 0;
+  const count = a.length / 4;
+  for (let i = 0; i < a.length; i += 4) {
+    diff += Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]);
+  }
+  return +(diff / (count * 3)).toFixed(2);
+}
+
+function makeInitialParticles(aspect) {
+  const data = new Float32Array(PARTICLE_COUNT * STRIDE);
+  let seed = 2026;
+  const rand = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  for (let i = 0; i < PARTICLE_COUNT; i += 1) {
+    const b = i * STRIDE;
+    const ang = rand() * Math.PI * 2;
+    const rad = 0.14 + Math.pow(rand(), 0.72) * 1.4;
+    data[b + 0] = Math.cos(ang) * rad * aspect * 0.9;
+    data[b + 1] = Math.sin(ang) * rad * 0.9;
+    data[b + 2] = -Math.sin(ang) * 0.12;
+    data[b + 3] = Math.cos(ang) * 0.12;
+    data[b + 4] = 0.35 + rand() * 2.1;
+    data[b + 5] = 0.35 + rand() * 0.4;
+    data[b + 6] = rand();
+    data[b + 7] = rand();
+  }
+  return data;
+}
+
+const root = process.cwd();
+const outDir = resolve(root, "artifacts/node-verify");
+mkdirSync(outDir, { recursive: true });
+
+async function loadPrepared(relPath) {
+  const abs = resolve(root, relPath);
+  const resolved = await resolveShader({ entry: abs, validate: false });
+  return prepareShader(resolved.wgsl);
+}
+
+const EMPTY_TARGETS = [
+  [0.5, 0.5, 0, 0],
+  [0.5, 0.5, 0, 0],
+  [0.5, 0.5, 0, 0],
+  [0.5, 0.5, 0, 0],
+  [0.5, 0.5, 0, 0],
+  [0.5, 0.5, 0, 0],
+];
+
+const SCENES = [
+  {
+    name: "01-main-hall",
+    zoneWeights0: [1, 0, 0, 0],
+    zoneWeights1: [0, 0, -1, 0],
+    lightMode: 1.0,
+    shatter: 0.0,
+    overdrive: 0.0,
+    speed: 0.16,
+    fov: 1.02,
+    roomMood: 1.0,
+    splitX: 0.44,
+    pulse0: [0.5, 0.5, 0, 0],
+    targets: EMPTY_TARGETS,
+  },
+  {
+    name: "02-ocean-turtle",
+    zoneWeights0: [0, 1, 0, 0],
+    zoneWeights1: [0, 0, -1, 0],
+    lightMode: 0.0,
+    shatter: 0.0,
+    overdrive: 0.0,
+    speed: 0.25,
+    fov: 1.02,
+    roomMood: 1.0,
+    splitX: 0.44,
+    pulse0: [0.48, 0.48, 0.18, 0.85],
+    targets: EMPTY_TARGETS,
+  },
+  {
+    name: "03-glass-shatter",
+    zoneWeights0: [0, 0, 1, 0],
+    zoneWeights1: [0, 0.44, -1, 0],
+    lightMode: 0.0,
+    shatter: 0.44,
+    overdrive: 0.0,
+    speed: 1.65,
+    fov: 1.12,
+    roomMood: 1.0,
+    splitX: 0.44,
+    pulse0: [0.5, 0.5, 0.28, 0.9],
+    targets: EMPTY_TARGETS,
+  },
+  {
+    name: "04-32k-surge",
+    zoneWeights0: [0, 0, 1, 0],
+    zoneWeights1: [0, 0, -1, 0.92],
+    lightMode: 0.0,
+    shatter: 0.0,
+    overdrive: 0.92,
+    speed: 0.95,
+    fov: 1.02,
+    roomMood: 1.0,
+    splitX: 0.44,
+    pulse0: [0.52, 0.50, 0.26, 1.3],
+    targets: [
+      [0.28, 0.34, 0.90, 0.6],
+      [0.72, 0.34, 0.85, 0.2],
+      [0.32, 0.66, 0.70, 0.8],
+      [0.70, 0.64, 1.0, 0.0],
+      [0.50, 0.28, 0.95, 0.1],
+      [0.5, 0.5, 0, 0],
+    ],
+  },
+  {
+    name: "05-lightroom",
+    zoneWeights0: [0, 0, 0, 0],
+    zoneWeights1: [1, 0, -1, 0],
+    lightMode: 0.0,
+    shatter: 0.0,
+    overdrive: 0.0,
+    speed: 0.16,
+    fov: 1.0,
+    roomMood: 1.0,
+    splitX: 0.44,
+    pulse0: [0.5, 0.5, 0, 0],
+    targets: EMPTY_TARGETS,
+  },
+];
+
+async function main() {
+  const width = 512;
+  const height = 320;
+  const aspect = width / height;
+
+  const [simSrc, renderSrc, worldSrc, bloomSrc, compSrc] = await Promise.all([
+    loadPrepared("src/shaders/particles-sim.wgsl"),
+    loadPrepared("src/shaders/particles-render.wgsl"),
+    loadPrepared("src/shaders/pavilion-world.wgsl"),
+    loadPrepared("src/shaders/bloom-blur.wgsl"),
+    loadPrepared("src/shaders/composite.wgsl"),
+  ]);
+
+  const gpu = await init();
+  try {
+    const samp = sampler(gpu, {
+      minFilter: "linear",
+      magFilter: "linear",
+      addressModeU: "clamp-to-edge",
+      addressModeV: "clamp-to-edge",
+    });
+
+    const initialParticles = makeInitialParticles(aspect);
+    const particleBuf = storage(gpu, PARTICLE_COUNT * STRIDE * 4, { access: "read-write" });
+    particleBuf.write(initialParticles);
+
+    const hdrTarget = target(gpu, { size: [width, height], format: "rgba16float" });
+    const bloomA = target(gpu, { size: [width / 4, height / 4], format: "rgba16float" });
+    const bloomB = target(gpu, { size: [width / 4, height / 4], format: "rgba16float" });
+    const outTarget = target(gpu, { size: [width, height], format: "rgba8unorm" });
+
+    const simCompute = compute(gpu, simSrc, { label: "node-sim-32k" });
+    const worldFx = effect(gpu, worldSrc, { label: "node-pavilion-world" });
+    const particleDraw = draw(gpu, {
+      shader: renderSrc,
+      vertices: 6,
+      instances: PARTICLE_COUNT,
+      blend: "additive",
+      label: "node-particles-32k",
+    });
+    const bloomHFx = effect(gpu, bloomSrc, { label: "node-bloom-h" });
+    const bloomVFx = effect(gpu, bloomSrc, { label: "node-bloom-v" });
+    const compFx = effect(gpu, compSrc, { label: "node-comp" });
+
+    // 1. Verify Compute Shader physically updates 100% of 32,768 particles
+    const beforeRaw = await particleBuf.read();
+    const beforeF32 = new Float32Array(beforeRaw);
+
+    for (let step = 0; step < 12; step += 1) {
+      simCompute.set({
+        particles: particleBuf,
+        u: {
+          time_dt_speed_aspect: [1.0 + step * 0.016, 0.016, 1.0, aspect],
+          zoneWeights0: [0, 1, 0, 0],
+          zoneWeights1: [0, 0, 0.6, 0],
+          pointer: [0.25, 0.12, 0.6, -0.3],
+          pulse0: [0.0, 0.0, 0.25 + step * 0.04, 1.25],
+          pulse1: [0, 0, 0, 0],
+          target0: [-0.6, 0.4, 0.9, 0.5],
+          target1: [0.6, -0.3, 0.8, 0.2],
+          target2: [0, 0, 0, 0],
+          target3: [0, 0, 0, 0],
+          target4: [0, 0, 0, 0],
+          target5: [0, 0, 0, 0],
+        },
+      });
+      frame(gpu, (f) => {
+        f.computePass((cp) => cp.dispatch(simCompute, PARTICLE_COUNT / WORKGROUP_SIZE));
+      });
+    }
+
+    const afterRaw = await particleBuf.read();
+    const afterF32 = new Float32Array(afterRaw);
+
+    let movedCount = 0;
+    let sumDelta = 0;
+    let maxDelta = 0;
+    let nanCount = 0;
+    for (let i = 0; i < PARTICLE_COUNT; i += 1) {
+      const b = i * STRIDE;
+      for (let k = 0; k < STRIDE; k += 1) {
+        if (!Number.isFinite(afterF32[b + k])) nanCount += 1;
+      }
+      const dx = afterF32[b + 0] - beforeF32[b + 0];
+      const dy = afterF32[b + 1] - beforeF32[b + 1];
+      const dz = afterF32[b + 4] - beforeF32[b + 4];
+      const d = Math.hypot(dx, dy, dz);
+      if (d > 1e-5) movedCount += 1;
+      sumDelta += d;
+      if (d > maxDelta) maxDelta = d;
+    }
+
+    if (nanCount > 0) {
+      throw new Error(`Compute shader produced ${nanCount} non-finite values!`);
+    }
+    if (movedCount < PARTICLE_COUNT * 0.99) {
+      throw new Error(`Expected >=99% of 32,768 particles to update, got ${movedCount}`);
+    }
+
+    const computeProof = {
+      particleCount: PARTICLE_COUNT,
+      storageBytes: PARTICLE_COUNT * STRIDE * 4,
+      dispatches: 12,
+      workgroupsPerDispatch: PARTICLE_COUNT / WORKGROUP_SIZE,
+      movedCount,
+      movedRatio: +(movedCount / PARTICLE_COUNT).toFixed(4),
+      meanDisplacement: +(sumDelta / PARTICLE_COUNT).toFixed(5),
+      maxDisplacement: +maxDelta.toFixed(5),
+      nonFiniteValues: nanCount,
+    };
+
+    // 2. Render & verify all 5 spaces through full 6-pass GPU pipeline
+    const sceneStats = {};
+    const sceneBuffers = {};
+    const time = 2.4;
+
+    for (const c of SCENES) {
+      const [wHall, wOcean, wSurge, wAfterglow] = c.zoneWeights0;
+      const [wLightRoom, shatter, hoverIdx, overdrive] = c.zoneWeights1;
+      const worldTargets = c.targets.map(([x, y, hp, flash]) =>
+        hp > 0 ? [(x - 0.5) * 2 * aspect, (0.5 - y) * 2, hp, flash] : [0, 0, 0, 0]
+      );
+
+      simCompute.set({
+        particles: particleBuf,
+        u: {
+          time_dt_speed_aspect: [time, 0.016, c.speed, aspect],
+          zoneWeights0: [wHall, wOcean, wSurge, wAfterglow],
+          zoneWeights1: [wLightRoom, shatter, overdrive, 0],
+          pointer: [0.18, -0.06, 0.35, 0.1],
+          pulse0: [
+            (c.pulse0[0] - 0.5) * 2 * aspect,
+            (0.5 - c.pulse0[1]) * 2,
+            c.pulse0[2] * 2,
+            c.pulse0[3],
+          ],
+          pulse1: [0, 0, 0, 0],
+          target0: worldTargets[0],
+          target1: worldTargets[1],
+          target2: worldTargets[2],
+          target3: worldTargets[3],
+          target4: worldTargets[4],
+          target5: worldTargets[5],
+        },
+      });
+
+      worldFx.set({
+        u: {
+          time_aspect_fov_speed: [time, aspect, c.fov, c.speed],
+          camPos_yaw: [0.0, 1.56, 3.85, 0.0],
+          camPitch_roomMood_splitX_unused: [-0.02, c.roomMood, c.splitX, 0.0],
+          zoneWeights0: [wHall, wOcean, wSurge, wAfterglow],
+          zoneWeights1: [wLightRoom, shatter, hoverIdx, overdrive],
+          pointer: [0.52, 0.50, 0.08, -0.02],
+          pulse0: c.pulse0,
+          pulse1: [0.5, 0.5, 0, 0],
+          target0: c.targets[0],
+          target1: c.targets[1],
+          target2: c.targets[2],
+          target3: c.targets[3],
+          target4: c.targets[4],
+          target5: c.targets[5],
+        },
+      });
+
+      particleDraw.set({
+        particles: particleBuf,
+        u: {
+          time_aspect_fov_speed: [time, aspect, c.fov, c.speed],
+          zoneWeights0: [wHall, wOcean, wSurge, wAfterglow],
+          zoneWeights1: [wLightRoom, shatter, overdrive, 0],
+          pointer: [0.18, -0.06, 0.35, 0.1],
+        },
+      });
+
+      const shardSuppress = shatter > 0.004 && shatter < 0.96 ? 1.0 - shatter * 0.40 : 0.0;
+      const brightSuppress = Math.max(c.lightMode, shardSuppress, wLightRoom * 0.94);
+      const bloomThreshold = 0.80 + brightSuppress * 0.78;
+      const anamorphic =
+        (1.0 - brightSuppress) * (0.28 + wSurge * 0.28 + wOcean * 0.16 + overdrive * 0.26);
+      const bloomAmt =
+        (0.44 * (1.0 - brightSuppress * 0.82) + wSurge * overdrive * 0.14 + wOcean * 0.08) *
+        (1.0 - wLightRoom * 0.68);
+      const chromaScale =
+        (1.0 - wLightRoom * 0.98) *
+        (1.0 - wHall * 0.85) *
+        (shatter > 0.008 && shatter < 0.96 ? 0.45 : 0.88);
+
+      bloomHFx.set({
+        srcTex: hdrTarget,
+        samp,
+        u: {
+          texel_dir: [hdrTarget.texelSize[0], hdrTarget.texelSize[1], 1.0, 0.0],
+          threshold_knee_anamorphic_mode: [bloomThreshold, 0.28, anamorphic, 0.0],
+        },
+      });
+      bloomVFx.set({
+        srcTex: bloomA,
+        samp,
+        u: {
+          texel_dir: [bloomA.texelSize[0], bloomA.texelSize[1], 0.0, 1.0],
+          threshold_knee_anamorphic_mode: [0.0, 0.0, 0.0, 1.0],
+        },
+      });
+      compFx.set({
+        sceneTex: hdrTarget,
+        bloomTex: bloomB,
+        samp,
+        u: {
+          time_aspect_bloom_chroma: [time, aspect, bloomAmt, chromaScale],
+          lightMode_speed_overdrive_grain: [c.lightMode, c.speed, overdrive, 0.011],
+          pulse0: c.pulse0,
+          pulse1: [0.5, 0.5, 0, 0],
+        },
+      });
+
+      frame(gpu, (f) => {
+        f.computePass((cp) => cp.dispatch(simCompute, PARTICLE_COUNT / WORKGROUP_SIZE));
+        f.pass(hdrTarget, worldFx);
+        f.pass({ target: hdrTarget, clear: false }, particleDraw);
+        f.pass(bloomA, bloomHFx);
+        f.pass(bloomB, bloomVFx);
+        f.pass(outTarget, compFx);
+      });
+
+      const pixels = await outTarget.color.read({ mipLevel: 0, region: "all" });
+      const stats = pixelStats(pixels);
+      sceneStats[c.name] = stats;
+      sceneBuffers[c.name] = new Uint8Array(pixels);
+      writeFileSync(resolve(outDir, `${c.name}.png`), encodePngRgba(width, height, pixels));
+
+      if (stats.nonBlackRatio < 0.7) {
+        throw new Error(`Scene ${c.name} rendered too dark: ${JSON.stringify(stats)}`);
+      }
+    }
+
+    const diffs = {
+      hall_vs_ocean: meanAbsDiff(sceneBuffers["01-main-hall"], sceneBuffers["02-ocean-turtle"]),
+      ocean_vs_shatter: meanAbsDiff(sceneBuffers["02-ocean-turtle"], sceneBuffers["03-glass-shatter"]),
+      shatter_vs_surge: meanAbsDiff(sceneBuffers["03-glass-shatter"], sceneBuffers["04-32k-surge"]),
+      surge_vs_lightroom: meanAbsDiff(sceneBuffers["04-32k-surge"], sceneBuffers["05-lightroom"]),
+      hall_vs_lightroom: meanAbsDiff(sceneBuffers["01-main-hall"], sceneBuffers["05-lightroom"]),
+    };
+
+    if (sceneStats["01-main-hall"].meanLuma < 120) {
+      throw new Error(`MAIN HALL too dark: meanLuma=${sceneStats["01-main-hall"].meanLuma}`);
+    }
+    for (const [k, v] of Object.entries(diffs)) {
+      if (v < 16) {
+        throw new Error(`Insufficient scene differentiation for ${k}: ${v}`);
+      }
+    }
+
+    const report = {
+      ok: true,
+      resolution: [width, height],
+      computeProof,
+      scenes: sceneStats,
+      pairwiseMeanAbsDiff: diffs,
+    };
+    writeFileSync(resolve(outDir, "node-verify-report.json"), JSON.stringify(report, null, 2));
+    console.log(JSON.stringify(report, null, 2));
+  } finally {
+    gpu.dispose();
+  }
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
