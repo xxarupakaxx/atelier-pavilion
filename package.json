@@ -1,0 +1,23 @@
+{
+  "name": "arupaka-atelier-pavilion",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 5178",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --host 127.0.0.1 --port 4178",
+    "typecheck": "tsc --noEmit",
+    "verify:node": "node scripts/verify-gpu-node.mjs",
+    "check:wgsl": "vgpu check src/shaders/particles-sim.wgsl --require-validation && vgpu check src/shaders/particles-render.wgsl --require-validation && vgpu check src/shaders/zone-hall.wgsl --require-validation && vgpu check src/shaders/zone-ocean.wgsl --require-validation && vgpu check src/shaders/zone-afterglow.wgsl --require-validation && vgpu check src/shaders/zone-lightroom.wgsl --require-validation && vgpu check src/shaders/pavilion-world.wgsl --require-validation && vgpu check src/shaders/bloom-blur.wgsl --require-validation && vgpu check src/shaders/composite.wgsl --require-validation"
+  },
+  "dependencies": {
+    "vgpu": "^0.7.1"
+  },
+  "devDependencies": {
+    "@vgpu/wgsl": "^0.7.1",
+    "@vgpu/wgsl-std": "^0.7.1",
+    "typescript": "^5.8.0",
+    "vite": "^6.2.0"
+  }
+}

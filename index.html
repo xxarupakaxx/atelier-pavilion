@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="description"
+      content="YOSHIKI ATELIER PAVILION — Non-scrolling first-person WebGPU digital art pavilion with real-time WGSL raymarching and 32,768 Compute particles."
+    />
+    <title>YOSHIKI ATELIER PAVILION</title>
+  </head>
+  <body>
+    <canvas id="gpu-canvas" aria-label="Yoshiki Atelier Pavilion WebGPU interactive space"></canvas>
+    <div id="hud-root" class="hud-root" data-theme="light" data-shattering="false"></div>
+    <div id="fallback-root" class="fallback-root" hidden></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
