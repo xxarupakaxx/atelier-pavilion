@@ -1,19 +1,22 @@
+import { renderPrismZone } from "./zone-prism.wgsl";
 import { renderMainHall } from "./zone-hall.wgsl";
 import { renderOceanZone } from "./zone-ocean.wgsl";
 import { renderAfterglowZone } from "./zone-afterglow.wgsl";
 import { renderLightRoomZone } from "./zone-lightroom.wgsl";
 
-// Master World Shader for YOSHIKI ATELIER PAVILION
-// Unifies 5 seamless real-time WebGPU spaces + Voronoi 3D Glass Shatter entry into 32K SURGE:
+// Master World Shader for YOSHIKI ATELIER PAVILION v2
+// Unifies 6 seamless real-time WebGPU spaces + Voronoi 3D Glass Shatter entry into 32K SURGE:
+// - prismParams:  x = PRISM ARUPAKA weight, y = prismYaw, z = prismPitch, w = prismAlign
 // - zoneWeights0: x = MAIN HALL, y = ZONE 01 DIVE TO BLUE, z = ZONE 02 32K SURGE, w = ZONE 03 AFTERGLOW
-// - zoneWeights1: x = ZONE 04 LIGHT ROOM, y = shatter (0..1), z = hoverPortalIdx (-1..3), w = overdrive (0..1)
+// - zoneWeights1: x = ZONE 04 LIGHT ROOM, y = shatter (0..1), z = hoverPortalIdx (-1..4), w = overdrive (0..1)
 
 struct WorldParams {
   time_aspect_fov_speed: vec4f,
-  camPos_yaw: vec4f,      // xyz = hall camera pos, w = camYaw
+  camPos_yaw: vec4f,      // xyz = hall/ocean camera pos, w = camYaw
   camPitch_roomMood_splitX_unused: vec4f,
   zoneWeights0: vec4f,    // x = hall, y = ocean, z = surge, w = afterglow
   zoneWeights1: vec4f,    // x = lightroom, y = shatter, z = hoverIdx, w = overdrive
+  prismParams: vec4f,     // x = wPrism, y = prismYaw, z = prismPitch, w = prismAlign
   pointer: vec4f,         // xy = uv (0..1), zw = uv velocity
   pulse0: vec4f,          // xy = uv origin, z = radius, w = force
   pulse1: vec4f,
@@ -171,21 +174,16 @@ fn render_surge_zone(uv: vec2f, aspect: f32, time: f32, overdrive: f32) -> vec3f
 }
 
 // Procedural sculpted alabaster glass panel surface broken during ZONE 02 Voronoi shatter
-// Uses crisp architectural light ribs + obsidian portal glass frame so shards read clearly with zero whiteout!
 fn sample_shatter_glass_wall(uv: vec2f, aspect: f32, time: f32) -> vec3f {
   let p = vec2f((uv.x - 0.5) * aspect, uv.y - 0.5);
   let diag = clamp(1.0 - dot(p + vec2f(0.24, 0.22), vec2f(0.55, 0.62)), 0.0, 1.2);
-  // Refined frosted architectural glass alabaster tone (never over-bright!)
   var wall = mix(vec3f(0.54, 0.57, 0.62), vec3f(0.76, 0.77, 0.78), clamp(diag * 0.85, 0.0, 1.0));
-  // Subtle architectural vertical glass mullion / bevel lines
   let rib = smoothstep(0.015, 0.0, abs(fract((p.x + 0.5) * 3.0) - 0.5));
   wall -= vec3f(0.09, 0.10, 0.12) * rib;
-  // Center portal dark architectural frame silhouette breaking apart
   let frameQ = abs(p) - vec2f(0.36, 0.34);
   let frameBox = max(frameQ.x, frameQ.y);
   let inAperture = smoothstep(0.01, -0.01, frameBox);
   let darkRim = smoothstep(0.045, 0.0, abs(frameBox));
-  // Inside the breaking glass portal aperture: translucent tinted blue-obsidian glass with diagonal optical reflection
   let diagGloss = exp(-pow((p.x - p.y * 0.65 - 0.08) * 6.5, 2.0)) * 0.18;
   let glassTint = mix(vec3f(0.06, 0.15, 0.25), vec3f(0.16, 0.34, 0.48), 0.5 + 0.5 * sin(p.x * 6.0 - p.y * 5.0 + time * 1.4)) + vec3f(diagGloss);
   wall = mix(wall, glassTint, inAperture * 0.80);
@@ -216,11 +214,15 @@ fn fs_main(@location(0) uv: vec2f) -> @location(0) vec4f {
   let hoverIdx = i32(round(u.zoneWeights1.z));
   let overdrive = u.zoneWeights1.w;
 
+  let wPrism = u.prismParams.x;
+  let prismYaw = u.prismParams.y;
+  let prismPitch = u.prismParams.z;
+  let prismAlign = u.prismParams.w;
+
   let ptr = u.pointer.xy;
 
-  // SPECIAL PATH: Voronoi 3D Glass Shatter Entry into ZONE 02 (32K SURGE)!
+  // SPECIAL PATH: Voronoi 3D Glass Shatter Entry into ZONE 02 (32K SURGE)
   if (shatter > 0.002 && shatter < 0.995) {
-    // Deep obsidian Surge arena + radial warp filaments directly behind the shattering glass
     var behind = render_surge_zone(uv, aspect, time, overdrive);
     let rawP = vec2f((uv.x - 0.5) * aspect, uv.y - 0.5);
     let r = length(rawP) + 0.001;
@@ -290,19 +292,16 @@ fn fs_main(@location(0) uv: vec2f) -> @location(0) vec4f {
     let shardAlpha = smoothstep(0.92, 0.68, bestShardT);
     var shardCol = sample_shatter_glass_wall(bestLocalUv, aspect, time);
 
-    // 3D sculptural crystal facet tilt shading (zero whiteout!)
     let tiltAngle = sin(bestSeed * 19.3 + bestShardT * 5.2);
     let tiltLight = 0.68 + 0.24 * tiltAngle;
     let coolTint = mix(vec3f(0.84, 0.90, 0.98), vec3f(1.00, 0.98, 0.95), tiltAngle * 0.5 + 0.5);
     shardCol = shardCol * tiltLight * coolTint;
 
-    // Crisp dark beveled glass edge thickness
     let outerLip = smoothstep(0.052, 0.003, bestEdgeD);
     let innerBevel = smoothstep(0.092, 0.024, bestEdgeD) * (1.0 - outerLip);
     let glassThicknessCol = vec3f(0.022, 0.036, 0.060);
     shardCol = mix(shardCol, glassThicknessCol, outerLip * 0.90);
 
-    // Delicate internal refraction prism line inside dark bevel
     let prismLine = smoothstep(0.036, 0.012, bestEdgeD) * smoothstep(0.001, 0.010, bestEdgeD);
     let prismCol = mix(vec3f(0.22, 0.84, 1.0), vec3f(1.0, 0.74, 0.34), bestSeed);
     shardCol += prismCol * prismLine * 0.76;
@@ -316,12 +315,16 @@ fn fs_main(@location(0) uv: vec2f) -> @location(0) vec4f {
   var col = vec3f(0.0);
   var wSum = 0.0;
 
+  if (wPrism > 0.002) {
+    col += renderPrismZone(uv, aspect, time, prismYaw, prismPitch, prismAlign, u.pulse0) * wPrism;
+    wSum += wPrism;
+  }
   if (wHall > 0.002) {
     col += renderMainHall(uv, aspect, time, camPos, camYaw, camPitch, fov, hoverIdx) * wHall;
     wSum += wHall;
   }
   if (wOcean > 0.002) {
-    col += renderOceanZone(uv, aspect, time, ptr, u.pulse0, u.pulse1) * wOcean;
+    col += renderOceanZone(uv, aspect, time, camPos, camYaw, camPitch, ptr, u.pulse0, u.pulse1) * wOcean;
     wSum += wOcean;
   }
   if (wSurge > 0.002) {

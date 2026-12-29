@@ -1,11 +1,12 @@
-// Instanced 32,768-particle HDR Renderer for YOSHIKI ATELIER PAVILION
+// Instanced 32,768-particle HDR Renderer for YOSHIKI ATELIER PAVILION v2
 // Reads directly from the Compute StorageBuffer and adapts shape, density & palette per space:
-// - MAIN HALL:    ultra-delicate golden-white skylight dust motes (sparse subset)
-// - DIVE TO BLUE: full 32,768 glowing bioluminescent plankton, crisp hollow bubbles & shoaling light-fish!
-// - SHATTER:      radiant stardust streaming behind breaking glass shards
-// - 32K SURGE:    full 32,768 jewel-toned cyan/blue/gold plasma vortex streaks
-// - AFTERGLOW:    sparse warm twilight embers
-// - LIGHT ROOM:   0 (keeps architectural SDF furniture & PBR lighting spotless)
+// - PRISM ARUPAKA: delicate R/G/B optical dust motes catching projector beams (receding on alignment)
+// - MAIN HALL:     ultra-delicate golden-white skylight dust motes (sparse subset)
+// - DIVE TO BLUE:  full 32,768 glowing bioluminescent plankton, crisp hollow bubbles & silver reef fish schools!
+// - SHATTER:       radiant stardust streaming behind breaking glass shards
+// - 32K SURGE:     full 32,768 jewel-toned cyan/blue/gold plasma vortex streaks
+// - AFTERGLOW:     sparse warm twilight embers
+// - LIGHT ROOM:    0 (keeps architectural SDF furniture & PBR lighting spotless)
 
 struct Particle {
   pos_vel: vec4f,
@@ -16,6 +17,7 @@ struct ParticleRenderParams {
   time_aspect_fov_speed: vec4f,
   zoneWeights0: vec4f, // x = hall, y = ocean, z = surge, w = afterglow
   zoneWeights1: vec4f, // x = lightroom, y = shatter, z = overdrive, w = unused
+  prismParams: vec4f,  // x = wPrism, y = prismYaw, z = prismPitch, w = prismAlign
   pointer: vec4f,
 }
 
@@ -26,7 +28,7 @@ struct VsOut {
   @builtin(position) position: vec4f,
   @location(0) localUv: vec2f,
   @location(1) color: vec4f,
-  @location(2) shapeMode: f32, // 0 = soft glow, 1 = crisp ocean bubble ring
+  @location(2) shapeMode: f32, // 0 = soft glow, 1 = crisp ocean bubble ring, 2 = sleek silver fish glint
 }
 
 @vertex
@@ -49,11 +51,14 @@ fn vs_main(
   let wLightRoom = u.zoneWeights1.x;
   let shatter = u.zoneWeights1.y;
   let overdrive = u.zoneWeights1.z;
+  let wPrism = u.prismParams.x;
+  let prismAlign = u.prismParams.w;
   let isShatter = smoothstep(0.06, 0.25, shatter) * (1.0 - smoothstep(0.90, 0.99, shatter));
 
   let actAlpha = (
-    wHall * 0.09
-    + wOcean * 0.34
+    wPrism * mix(0.24, 0.10, prismAlign)
+    + wHall * 0.08
+    + wOcean * 0.36
     + isShatter * 0.24
     + wSurge * 0.40
     + wAfterglow * 0.14
@@ -75,9 +80,9 @@ fn vs_main(
   let hueKind = p.state.z;
   let seed = p.state.w;
 
-  // Keep MAIN HALL and AFTERGLOW uncluttered by rendering a serene subset of the 32K buffer
+  // Keep PRISM, MAIN HALL and AFTERGLOW uncluttered by rendering a curated sparse subset
   if (wSurge < 0.25 && wOcean < 0.25 && isShatter < 0.25) {
-    let keepThreshold = select(0.24, 0.08, wHall > 0.5);
+    let keepThreshold = select(select(0.24, 0.12, wPrism > 0.5), 0.08, wHall > 0.5);
     if (seed > keepThreshold) {
       out.position = vec4f(2.0, 2.0, 0.0, 1.0);
       out.localUv = vec2f(0.0);
@@ -100,32 +105,44 @@ fn vs_main(
     default: { corner = vec2f( 1.0,  1.0); }
   }
 
-  let isBubble = wOcean > 0.45 && hueKind >= 0.62 && hueKind < 0.85;
-  let isShoal = wOcean > 0.45 && hueKind >= 0.85;
+  let isBubble = wOcean > 0.45 && hueKind >= 0.48 && hueKind < 0.74;
+  let isShoal = wOcean > 0.45 && hueKind >= 0.74;
 
   let radialWarp = worldPos * (forwardSpeed * isShatter * 1.1);
-  let streakVec = vel * (0.14 + wSurge * 0.22 + select(0.0, 0.16, isShoal)) + radialWarp * 0.22;
+  let streakVec = vel * (0.14 + wSurge * 0.22 + select(0.0, 0.24, isShoal)) + radialWarp * 0.22;
   let streakLen = length(streakVec);
   let dir = select(vec2f(1.0, 0.0), streakVec / max(streakLen, 0.0001), streakLen > 0.001);
   let perp = vec2f(-dir.y, dir.x);
 
   var baseRadius = (0.00125 + 0.00135 * fract(seed * 13.7)) * clamp(invZ * 0.88, 0.35, 1.85);
   if (isBubble) {
-    baseRadius *= 1.55;
+    baseRadius *= 1.62;
+  } else if (isShoal) {
+    baseRadius *= 1.48;
   } else if (wOcean > 0.45) {
-    baseRadius *= 1.08;
+    baseRadius *= 1.05;
   }
 
-  let stretchScale = select(
-    1.15 + clamp(streakLen * (6.8 + forwardSpeed * 3.8 + overdrive * 3.5), 0.0, 18.0),
-    1.12,
-    isBubble
-  );
+  var stretchScale = 1.15 + clamp(streakLen * (6.8 + forwardSpeed * 3.8 + overdrive * 3.5), 0.0, 18.0);
+  if (isBubble) {
+    stretchScale = 1.10;
+  } else if (isShoal) {
+    stretchScale = 3.2;
+  }
+
   let stretch = baseRadius * stretchScale;
-  let thickness = baseRadius * select(0.72 + energy * 0.16, 1.05, isBubble);
+  let thickness = baseRadius * select(select(0.72 + energy * 0.16, 0.92, isShoal), 1.06, isBubble);
 
   let offset = dir * (corner.x * stretch) + perp * (corner.y * thickness);
   let ndc = screenPos + vec2f(offset.x / aspect, offset.y);
+
+  // Palette 0: PRISM ARUPAKA — pure primary Red / Green / Blue optical dust motes!
+  var prismCol = vec3f(1.0, 0.14, 0.12);
+  if (hueKind >= 0.33 && hueKind < 0.66) {
+    prismCol = vec3f(0.14, 0.96, 0.24);
+  } else if (hueKind >= 0.66) {
+    prismCol = vec3f(0.18, 0.42, 1.00);
+  }
 
   // Palette 1: 32K Surge jewel plasma
   let cCyan = vec3f(0.06, 0.80, 1.00);
@@ -136,23 +153,24 @@ fn vs_main(
   surgeCol = mix(surgeCol, cAmber, smoothstep(0.74, 0.95, hueKind));
   surgeCol = mix(surgeCol, cGold, clamp((energy - 1.2) * 0.52 + overdrive * 0.38, 0.0, 0.78));
 
-  // Palette 2: DIVE TO BLUE glowing plankton, pearl-cyan bubbles & silver-aqua shoaling fish
+  // Palette 2: DIVE TO BLUE glowing plankton, pearl-cyan bubbles & shimmering silver-aqua fish school
   var oceanCol = mix(vec3f(0.12, 0.84, 0.96), vec3f(0.45, 1.00, 0.90), fract(hueKind * 2.3));
   if (isBubble) {
-    oceanCol = vec3f(0.68, 0.96, 1.08);
+    oceanCol = vec3f(0.72, 0.98, 1.08);
   } else if (isShoal) {
-    oceanCol = vec3f(0.55, 0.95, 1.04);
+    oceanCol = mix(vec3f(0.62, 0.95, 1.05), vec3f(0.92, 0.98, 1.05), fract(seed * 7.1));
   }
 
   // Palette 3: Afterglow warm twilight embers & Hall sunlit motes
   let emberCol = mix(vec3f(1.0, 0.68, 0.30), vec3f(0.98, 0.44, 0.34), hueKind);
   let hallCol = vec3f(0.96, 0.92, 0.82);
 
-  var col = surgeCol * (wSurge + isShatter)
+  var col = prismCol * wPrism
+    + surgeCol * (wSurge + isShatter)
     + oceanCol * wOcean
     + emberCol * wAfterglow
     + hallCol * wHall;
-  let wTotal = max(0.001, wSurge + isShatter + wOcean + wAfterglow + wHall);
+  let wTotal = max(0.001, wPrism + wSurge + isShatter + wOcean + wAfterglow + wHall);
   col = col / wTotal;
 
   let depthFade = smoothstep(2.65, 1.20, z) * smoothstep(0.14, 0.32, z);
@@ -162,7 +180,7 @@ fn vs_main(
   out.position = vec4f(ndc, 0.0, 1.0);
   out.localUv = corner;
   out.color = vec4f(col * intensity, intensity);
-  out.shapeMode = select(0.0, 1.0, isBubble);
+  out.shapeMode = select(select(0.0, 2.0, isShoal), 1.0, isBubble);
   return out;
 }
 
@@ -171,6 +189,15 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
   let r2 = dot(in.localUv, in.localUv);
   if (r2 > 1.0) {
     discard;
+  }
+  if (in.shapeMode > 1.5) {
+    // Sleek shimmering silver reef fish body silhouette + subtle forked tail glint
+    let fx = in.localUv.x;
+    let fy = in.localUv.y;
+    let body = smoothstep(0.55, 0.08, length(vec2f((fx - 0.14) * 1.1, fy * 2.1)));
+    let tail = smoothstep(0.45, 0.12, length(vec2f((fx + 0.65) * 1.9, abs(fy) - 0.22)));
+    let a = clamp(max(body, tail * 0.72), 0.0, 1.0);
+    return vec4f(in.color.rgb * a * 1.12, in.color.a * a);
   }
   if (in.shapeMode > 0.5) {
     // Crisp translucent deep-sea bubble rim + sunlit specular pinpoint

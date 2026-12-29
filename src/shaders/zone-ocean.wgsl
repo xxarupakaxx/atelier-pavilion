@@ -1,9 +1,14 @@
 import { fbmSimplex2d, simplex2d } from "@vgpu/wgsl-std/noise/simplex";
 
-// ZONE 01: DIVE TO BLUE (Wonderia-inspired Seamless LED Immersive Deep-Ocean Tunnel)
-// Pure WGSL 3D SDF Raymarched Sea Turtles (Chelonia mydas) — 3 graceful turtles swimming in
-// sunlit volumetric god-rays with animated wing-like front flippers, hexagonal scute carapace,
-// projected underwater caustics, and interactive click caustic ripples.
+// ZONE 01: DIVE TO BLUE v2 — Full Multi-Layered Immersive Underwater Ecosystem
+// Pure WGSL 3D SDF Raymarching:
+// - 3 Anatomical Green Sea Turtles (Chelonia mydas) with hexagonal scute carapaces & wing-like flippers
+// - 1 Majestic Gliding Manta Ray (Mobula birostris) soaring overhead through sunlit god-rays
+// - 4 Bioluminescent Pulsing Jellyfish with translucent glowing bells & undulating tentacles
+// - Sculpted undulating sandy seabed bathed in vivid refracted surface caustic webs, coral reef
+//   outcrops, branching staghorn/table corals & gently swaying kelp fronds
+// - Full 1st-person free-swimming & looking (look up to sparkling Snell's window, down to coral reef!)
+// - Zero floating specimen badges; click triggers graceful underwater caustic ripples + bubble bursts
 
 fn oc_rot2(a: f32) -> mat2x2f {
   let c = cos(a);
@@ -47,15 +52,7 @@ fn oc_sd_capsule(p: vec3f, a: vec3f, b: vec3f, ra: f32, rb: f32) -> f32 {
   return length(pa - ba * h) - mix(ra, rb, h);
 }
 
-fn oc_union_mat(a: vec2f, b: vec2f) -> vec2f {
-  if (a.x < b.x) {
-    return a;
-  }
-  return b;
-}
-
 // 2D Hexagonal grid distance for authentic green sea turtle carapace scute plates
-// Returns vec2f(edgeDist, cellHash)
 fn hex_scute_pattern(p_in: vec2f) -> vec2f {
   let s = vec2f(1.0, 1.7320508);
   let h = s * 0.5;
@@ -83,28 +80,20 @@ fn ocean_caustic(p: vec2f, time: f32) -> f32 {
     );
     q = oc_rot2(0.62 + fi * 0.24) * (q + w * 0.42);
     let ridge = 1.0 - abs(sin(q.x + cos(q.y * 1.15 + t * 0.55)));
-    acc += pow(clamp(ridge, 0.0, 1.0), 4.2) * amp;
+    acc += pow(clamp(ridge, 0.0, 1.0), 4.0) * amp;
     q *= 1.42;
     amp *= 0.54;
   }
-  return clamp(acc, 0.0, 1.55);
+  return clamp(acc, 0.0, 1.65);
 }
 
-// Detailed anatomical 3D SDF of a Green Sea Turtle (Chelonia mydas)
-// Local space: +Z = forward (head), +Y = dorsal carapace, X = left/right wing span
-// Returns vec2f(sdf, matId):
-//   1.0 = domed hexagonal-scute carapace
-//   2.0 = warm ivory plastron (underbelly)
-//   3.0 = mottled sea-turtle head & wing-flipper skin
-//   4.0 = glossy dark eye
+// 1. GREEN SEA TURTLE (Chelonia mydas) SDF
+// matId: 1 = carapace, 2 = plastron, 3 = skin/flippers, 4 = eye
 fn sd_sea_turtle(p: vec3f, flapPhase: f32) -> vec2f {
-  // Subtle natural swimming body pitch undulation
   let bodyWave = sin(flapPhase) * 0.025;
   let q = p - vec3f(0.0, bodyWave, 0.0);
   let sx = abs(q.x);
 
-  // 1. HEART / TEARDROP CARAPACE (domed upper shell + flared marginal rim + subtle keel)
-  // Width tapers organically toward the tail (-Z) and rounds softly at shoulders (+Z)
   let tailTaper = 1.0 - 0.46 * smoothstep(0.05, -0.68, q.z);
   let frontTaper = 1.0 - 0.24 * smoothstep(0.28, 0.58, q.z);
   let shellRx = max(0.14, 0.45 * tailTaper * frontTaper);
@@ -112,22 +101,18 @@ fn sd_sea_turtle(p: vec3f, flapPhase: f32) -> vec2f {
   let keel = 0.024 * exp(-q.x * q.x * 26.0) * smoothstep(-0.62, 0.22, q.z);
   let dorsalP = vec3f(q.x, q.y - 0.02 - keel, q.z + 0.04);
   let domeRaw = oc_sd_ellipsoid(dorsalP, vec3f(shellRx, 0.225, shellRz));
-  // Flatten lower half of upper dome cleanly along marginal rim
   let carapace = max(domeRaw, -(q.y + 0.055));
 
-  // Flared beveled marginal rim ring around the carapace edge
   let rimEllip = length(vec2f(q.x / (shellRx * 1.02), (q.z + 0.04) / (shellRz * 1.01))) - 1.0;
   let rimD = length(vec2f(rimEllip * 0.45, q.y + 0.015)) - 0.036;
   var dShell = oc_smin(carapace, rimD, 0.06);
 
-  // Delicate embossed hexagonal scute plate grooves on dorsal shell
   if (q.y > -0.02 && abs(dShell) < 0.08) {
     let hexInfo = hex_scute_pattern(vec2f(q.x * 4.4, (q.z + 0.06) * 4.0));
     let groove = smoothstep(0.065, 0.0, hexInfo.x) * 0.0065 * smoothstep(0.0, 0.10, q.y + 0.02);
     dShell += groove;
   }
 
-  // 2. PLASTRON (flatter cream-ivory ventral shell)
   let plastron = oc_sd_ellipsoid(
     vec3f(q.x, q.y + 0.055, q.z + 0.03),
     vec3f(shellRx * 0.86, 0.115, shellRz * 0.86)
@@ -135,52 +120,34 @@ fn sd_sea_turtle(p: vec3f, flapPhase: f32) -> vec2f {
   let shellBlended = oc_smin(dShell, plastron, 0.055);
   var res = vec2f(shellBlended, select(1.0, 2.0, plastron < dShell - 0.008 && q.y < -0.02));
 
-  // 3. HEAD & NECK extending gracefully forward (+Z)
   let neckLift = sin(flapPhase - 0.4) * 0.018;
-  let neckD = oc_sd_capsule(
-    q,
-    vec3f(0.0, -0.01, 0.44),
-    vec3f(0.0, 0.065 + neckLift, 0.78),
-    0.118,
-    0.092
-  );
+  let neckD = oc_sd_capsule(q, vec3f(0.0, -0.01, 0.44), vec3f(0.0, 0.065 + neckLift, 0.78), 0.118, 0.092);
   let headCenter = vec3f(0.0, 0.082 + neckLift, 0.87);
   let hp = oc_rot_x(q - headCenter, -0.10);
-  // Gently tapered sea-turtle snout/beak
   let snoutNarrow = 1.0 - 0.34 * smoothstep(0.02, 0.18, hp.z);
   let headD = oc_sd_ellipsoid(hp, vec3f(0.118 * snoutNarrow, 0.095, 0.168));
   let headNeck = oc_smin(neckD, headD, 0.055);
 
-  // Glossy dark eyes set on sides of head
   let eyeP = vec3f(abs(hp.x) - 0.086, hp.y - 0.024, hp.z - 0.052);
   let eyeD = length(eyeP) - 0.023;
 
-  // 4. LONG SWEEPING WING-LIKE FRONT FLIPPERS (signature graceful sea turtle hydrofoil!)
   let shoulder = vec3f(0.30, -0.01, 0.33);
   let fq = vec3f(sx - shoulder.x, q.y - shoulder.y, q.z - shoulder.z);
   let wingSpan = 0.88;
   let u = clamp(fq.x / wingSpan, 0.0, 1.0);
-
-  // Swept-back hydrofoil centerline arc (slight forward curve near shoulder, sweeping back to tip)
   let zSweep = -0.62 * pow(u, 1.38) + 0.12 * sin(u * 3.14159);
-  // Smooth organic travelling-wave wingbeat (underwater bird flight!)
   let stroke = sin(flapPhase - u * 0.85) * 0.36 - 0.04;
   let yFlap = stroke * pow(u, 1.15);
-  // Hydrodynamic feathering twist along the wing
   let twist = cos(flapPhase - u * 0.75) * 0.30 * u;
 
   let wingLocalYZ = oc_rot2(twist) * vec2f(fq.z - zSweep, fq.y - yFlap);
-  // Broad wing blade mid-span tapering cleanly to an elegant pointed tip
   let chord = mix(0.165, 0.032, pow(u, 1.48)) + 0.068 * sin(u * 3.14159);
   let thick = mix(0.050, 0.013, pow(u, 1.08));
-
-  // Clamp along span x in [0, wingSpan]
   let xOut = max(0.0, max(-fq.x, fq.x - wingSpan));
   let bladeNorm = length(vec2f(wingLocalYZ.x / max(chord, 0.02), wingLocalYZ.y / max(thick, 0.01)));
   let bladeDist = (bladeNorm - 1.0) * min(chord, thick) * 0.95;
   let flipperD = length(vec2f(max(bladeDist, 0.0), xOut)) + min(bladeDist, 0.0);
 
-  // Smooth shoulder joint blend
   let shJoint = oc_sd_capsule(
     vec3f(sx, q.y, q.z),
     vec3f(0.24, -0.02, 0.30),
@@ -190,12 +157,8 @@ fn sd_sea_turtle(p: vec3f, flapPhase: f32) -> vec2f {
   );
   let frontWing = oc_smin(flipperD, shJoint, 0.065);
 
-  // 5. TRAILING REAR FLIPPERS (paddle rudders) & SHORT TAIL
   let rearWave = sin(flapPhase * 0.85 - 2.2) * 0.055;
-  let rp = oc_rot_y(
-    vec3f(sx - 0.25, q.y + 0.03 - rearWave, q.z + 0.72),
-    -0.48
-  );
+  let rp = oc_rot_y(vec3f(sx - 0.25, q.y + 0.03 - rearWave, q.z + 0.72), -0.48);
   let rearFlipper = oc_sd_ellipsoid(rp, vec3f(0.115, 0.028, 0.235));
   let tailD = oc_sd_capsule(q, vec3f(0.0, -0.02, -0.56), vec3f(0.0, -0.04, -0.78), 0.052, 0.018);
 
@@ -207,23 +170,181 @@ fn sd_sea_turtle(p: vec3f, flapPhase: f32) -> vec2f {
   } else {
     res.x = totalBody;
   }
-
   if (eyeD < res.x) {
     res = vec2f(eyeD, 4.0);
+  }
+  return res;
+}
+
+// 2. MAJESTIC GLIDING MANTA RAY (Mobula birostris) SDF
+// Local space: +Z = forward, +Y = dorsal, X = wide diamond wingspan (~2.5m)
+// matId: 5.0 = manta ray
+fn sd_manta_ray(p: vec3f, phase: f32) -> f32 {
+  let sx = abs(p.x);
+  // Travelling-wave wingbeat across wide diamond pectoral wings
+  let spanT = clamp(sx / 1.38, 0.0, 1.0);
+  let wingUndulate = sin(phase - spanT * 2.15 + p.z * 0.65) * 0.34 * pow(spanT, 1.35);
+  let q = vec3f(p.x, p.y - wingUndulate, p.z);
+
+  // Diamond / rhomboid wing planform (leading edge sweeps gently back, trailing edge concave!)
+  let leadZ = 0.56 - spanT * 0.78 + sin(spanT * 3.14159) * 0.14;
+  let trailZ = -0.56 + spanT * 0.26 - 0.14 * sin(spanT * 3.14159);
+  let midZ = 0.5 * (leadZ + trailZ);
+  let halfChord = max(0.035, 0.5 * (leadZ - trailZ));
+  let wingThick = mix(0.11, 0.015, pow(spanT, 0.85));
+
+  let xOut = max(0.0, sx - 1.36);
+  let wNorm = length(vec2f((q.z - midZ) / halfChord, q.y / wingThick));
+  let wingD = (wNorm - 1.0) * min(halfChord, wingThick) * 0.88;
+  let wings = length(vec2f(max(wingD, 0.0), xOut)) + min(wingD, 0.0);
+
+  // Sculpted central fuselage / gill body
+  let body = oc_sd_ellipsoid(vec3f(q.x, q.y - 0.015, q.z - 0.04), vec3f(0.32, 0.125, 0.66));
+
+  // Signature twin forward cephalic head lobes
+  let lobe = oc_sd_capsule(
+    vec3f(sx, q.y, q.z),
+    vec3f(0.16, -0.01, 0.48),
+    vec3f(0.11, -0.03, 0.86),
+    0.052,
+    0.024
+  );
+
+  // Long graceful whip tail undulating behind
+  let tailSway = sin(phase * 1.15 - 1.4 - max(0.0, -p.z - 0.55) * 1.8) * 0.08;
+  let tail = oc_sd_capsule(
+    p - vec3f(tailSway * 0.4, tailSway, 0.0),
+    vec3f(0.0, 0.0, -0.52),
+    vec3f(0.0, -0.06, -1.78),
+    0.032,
+    0.005
+  );
+
+  return oc_smin(oc_smin(wings, body, 0.09), min(lobe, tail), 0.06);
+}
+
+// 3. BIOLUMINESCENT JELLYFISH SDF (translucent pulsing umbrella bell + undulating ribbon tentacles)
+// matId: 6.0 = jellyfish bell, 7.0 = glowing jellyfish tentacles & oral arms
+fn sd_jellyfish(p: vec3f, phase: f32) -> vec2f {
+  let pulse = sin(phase);
+  // Bell widens & flattens slightly on expansion, narrows on propulsion stroke
+  let bellR = 0.25 + pulse * 0.035;
+  let bellH = 0.20 - pulse * 0.022;
+
+  let q = p;
+  let outerDome = oc_sd_ellipsoid(q - vec3f(0.0, 0.04, 0.0), vec3f(bellR, bellH, bellR));
+  let innerDome = oc_sd_ellipsoid(q - vec3f(0.0, -0.01, 0.0), vec3f(bellR * 0.82, bellH * 0.86, bellR * 0.82));
+  // Subtle scalloped bell rim ripples
+  let ang = atan2(q.z, q.x);
+  let scallop = sin(ang * 8.0) * 0.012 * smoothstep(0.08, -0.04, q.y);
+  let bell = max(max(outerDome + scallop, -innerDome), -(q.y + 0.045));
+
+  // Inner bioluminescent radial organ core nestled inside the translucent bell
+  let core = oc_sd_ellipsoid(q - vec3f(0.0, 0.02, 0.0), vec3f(bellR * 0.36, bellH * 0.45, bellR * 0.36));
+
+  // 6 swaying trailing tentacles beneath the bell
+  var tentD = 1e5;
+  if (q.y < 0.05 && q.y > -0.95 && length(q.xz) < 0.48) {
+    let drop = clamp(-q.y, 0.0, 0.92);
+    let swayX = sin(phase * 0.9 - drop * 4.4) * 0.085 * drop;
+    let swayZ = cos(phase * 0.8 - drop * 3.8) * 0.075 * drop;
+    let tp = vec3f(q.x - swayX, q.y, q.z - swayZ);
+
+    // 4-fold radial symmetry folding for fast crisp tentacles
+    let tAng = atan2(tp.z, tp.x);
+    let sector = 6.2831853 / 6.0;
+    let foldedAng = (fract((tAng + sector * 0.5) / sector) - 0.5) * sector;
+    let rXZ = length(tp.xz);
+    let fPos = vec3f(cos(foldedAng) * rXZ, tp.y, sin(foldedAng) * rXZ);
+
+    let tRad = mix(0.11, 0.17, drop) + sin(drop * 7.0 - phase) * 0.022;
+    let strand = length(fPos.xz - vec2f(tRad, 0.0)) - mix(0.012, 0.004, drop);
+    let strandBounded = max(strand, max(q.y - 0.0, -0.86 - q.y));
+
+    // Central ruffled oral ribbon
+    let oral = length(tp.xz - vec2f(sin(drop * 11.0 - phase) * 0.025, cos(drop * 9.0 - phase) * 0.025))
+      - mix(0.036, 0.008, drop);
+    let oralBounded = max(oral, max(q.y - 0.02, -0.68 - q.y));
+
+    tentD = min(strandBounded, oralBounded);
+  }
+
+  let dBell = min(bell, core);
+  if (tentD < dBell) {
+    return vec2f(tentD, 7.0);
+  }
+  return vec2f(dBell, 6.0);
+}
+
+// 4. SEABED TERRAIN, CORAL REEF OUTCROPS & SWAYING KELP SILHOUETTES
+// matId: 8.0 = caustic sandy seabed, 9.0 = coral reef outcrops, 10.0 = swaying kelp/seaweed
+fn seabed_height(xz: vec2f) -> f32 {
+  // Dramatic shallow underwater canyon: lower sand valley in center, sculpted reef ridges on left & right!
+  let canyon = smoothstep(1.2, 4.8, abs(xz.x)) * 1.15;
+  let dunes = fbmSimplex2d(xz * 0.34 + vec2f(1.2, 3.4), 3, 2.0, 0.5) * 0.42;
+  let ripples = sin(xz.x * 4.5 + xz.y * 2.2) * 0.022;
+  return -2.18 + canyon + dunes + ripples;
+}
+
+fn map_seabed_reef(p: vec3f, time: f32) -> vec2f {
+  let yFloor = seabed_height(p.xz);
+  var res = vec2f(p.y - yFloor, 8.0);
+
+  // Only evaluate coral heads & kelp fronds near seabed/reef ridges (fast early-out!)
+  if (p.y > yFloor + 2.65) {
+    return res;
+  }
+
+  // Sculpted coral reef boulders & branching coral clusters tiled organically along canyon flanks
+  if (abs(p.x) > 1.35 || p.z < -4.2) {
+    let cell = floor(p.xz * 0.55);
+    let localXZ = (fract(p.xz * 0.55) - vec2f(0.5)) / 0.55;
+    let h = fract(sin(dot(cell, vec2f(127.1, 311.7))) * 43758.5453);
+    let h2 = fract(h * 19.31);
+    let offXZ = (vec2f(h, h2) - vec2f(0.5)) * 0.65;
+    let baseH = seabed_height((cell + vec2f(0.5)) / 0.55 + offXZ);
+    let cp = vec3f(localXZ.x - offXZ.x, p.y - baseH, localXZ.y - offXZ.y);
+
+    // Table coral / staghorn mound silhouette
+    if (h > 0.34) {
+      let moundR = 0.28 + h2 * 0.26;
+      let moundH = 0.24 + h * 0.38;
+      let bump = sin(cp.x * 11.0 + h * 9.0) * cos(cp.z * 11.0) * 0.045;
+      let coralD = oc_sd_ellipsoid(cp - vec3f(0.0, moundH * 0.45, 0.0), vec3f(moundR, moundH, moundR * 0.85)) + bump;
+      // Branching upper coral crown on selected clusters
+      let crown = oc_sd_ellipsoid(cp - vec3f(0.06, moundH * 0.92, -0.04), vec3f(moundR * 0.78, 0.11, moundR * 0.72)) + bump * 0.8;
+      let dCoral = oc_smin(coralD, crown, 0.08);
+      if (dCoral < res.x) {
+        res = vec2f(dCoral, 9.0);
+      }
+    }
+
+    // Swaying kelp / seaweed ribbons rising from outer reef shelves
+    if (h < 0.46 && abs(p.x) > 1.75) {
+      let kelpH = 1.05 + h2 * 0.95;
+      let ky = clamp(cp.y, 0.0, kelpH);
+      let sway = sin(time * 1.15 + ky * 2.4 + h * 18.0) * 0.16 * (ky / kelpH);
+      let kp = vec3f(cp.x - sway, cp.y, cp.z - sway * 0.6);
+      let leafWave = sin(ky * 14.0) * 0.032;
+      let kelpD = length(vec2f(kp.x / max(0.065 + leafWave, 0.025), kp.z / 0.024)) * 0.024 - 0.024;
+      let kelpBound = max(kelpD, max(-cp.y, cp.y - kelpH));
+      if (kelpBound < res.x) {
+        res = vec2f(kelpBound, 10.0);
+      }
+    }
   }
 
   return res;
 }
 
-// Transform world point into turtle #i's local frame (i = 0 hero, 1 mid-right, 2 upper-left)
+// Transform world point into turtle #i's local frame
 struct TurtlePose {
   localP: vec3f,
   scale: f32,
   phase: f32,
-  worldCenter: vec3f,
 }
 
-fn eval_turtle_pose(idx: i32, worldP: vec3f, time: f32, ptr: vec2f) -> TurtlePose {
+fn eval_turtle_pose(idx: i32, worldP: vec3f, time: f32) -> TurtlePose {
   var center = vec3f(0.0);
   var yaw = 0.0;
   var pitch = 0.0;
@@ -232,60 +353,74 @@ fn eval_turtle_pose(idx: i32, worldP: vec3f, time: f32, ptr: vec2f) -> TurtlePos
   var phase = 0.0;
 
   if (idx == 0) {
-    // HERO SEA TURTLE: Large, proud, 3/4 dorsal-side diagonal glide showing domed hexagonal shell + BOTH sweeping wings!
+    // HERO SEA TURTLE: Proud diagonal glide in mid-foreground
     let swimT = time * 0.24;
-    center = vec3f(
-      -0.06 + sin(swimT) * 0.36 + (ptr.x - 0.5) * 0.14,
-      0.04 + sin(time * 0.55) * 0.10 + (0.5 - ptr.y) * 0.08,
-      -2.32 + cos(swimT) * 0.14
-    );
-    yaw = 0.54 + cos(swimT) * 0.12;
-    pitch = 0.18 + sin(time * 0.55) * 0.05;
-    roll = -0.46 + sin(swimT) * 0.07;
-    scale = 1.15;
-    phase = time * 1.65 + 0.55;
+    center = vec3f(-0.32 + sin(swimT) * 0.34, -0.02 + sin(time * 0.55) * 0.09, -2.55 + cos(swimT) * 0.14);
+    yaw = 0.56 + cos(swimT) * 0.10;
+    pitch = 0.16 + sin(time * 0.55) * 0.04;
+    roll = -0.44 + sin(swimT) * 0.06;
+    scale = 1.06;
+    phase = time * 1.62 + 0.55;
   } else if (idx == 1) {
-    // COMPANION TURTLE #2: Graceful mid-upper right gliding leftward
+    // COMPANION TURTLE #2: Right mid-depth
     let swimT = time * 0.20 + 2.1;
-    center = vec3f(
-      1.88 + sin(swimT) * 0.42,
-      0.84 + cos(time * 0.46 + 1.0) * 0.12,
-      -4.35 + cos(swimT) * 0.22
-    );
+    center = vec3f(1.95 + sin(swimT) * 0.38, 0.52 + cos(time * 0.46 + 1.0) * 0.12, -4.45 + cos(swimT) * 0.20);
     yaw = -0.92 + sin(swimT) * 0.12;
-    pitch = 0.15;
-    roll = 0.36;
-    scale = 0.82;
+    pitch = 0.14;
+    roll = 0.34;
+    scale = 0.78;
     phase = time * 1.48 + 2.3;
   } else {
-    // COMPANION TURTLE #3: Upper-left distant silhouette catching sunlit god-rays
+    // COMPANION TURTLE #3: Deep upper-left
     let swimT = time * 0.18 + 4.4;
-    center = vec3f(
-      -2.08 + cos(swimT) * 0.46,
-      0.98 + sin(time * 0.42 + 2.4) * 0.14,
-      -5.35 + sin(swimT) * 0.24
-    );
-    yaw = 0.82;
-    pitch = 0.18;
-    roll = -0.34;
-    scale = 0.74;
+    center = vec3f(-2.15 + cos(swimT) * 0.42, 0.78 + sin(time * 0.42 + 2.4) * 0.12, -5.65 + sin(swimT) * 0.22);
+    yaw = 0.80;
+    pitch = 0.16;
+    roll = -0.32;
+    scale = 0.70;
     phase = time * 1.36 + 4.1;
   }
 
   var lp = (worldP - center) / scale;
   lp = oc_rot_z(oc_rot_x(oc_rot_y(lp, -yaw), -pitch), -roll);
-  return TurtlePose(lp, scale, phase, center);
+  return TurtlePose(lp, scale, phase);
 }
 
-// Scene map evaluating all 3 sea turtles with fast bounding-sphere culling
-// Returns vec3f(sdf, matId, turtleIdx)
-fn map_turtles(p: vec3f, time: f32, ptr: vec2f) -> vec3f {
+fn eval_manta_local(worldP: vec3f, time: f32) -> vec3f {
+  let glideT = time * 0.16;
+  let center = vec3f(0.88 + sin(glideT) * 1.15, 1.18 + cos(time * 0.38) * 0.14, -4.25 + cos(glideT) * 0.48);
+  let yaw = -0.68 + cos(glideT) * 0.18;
+  let pitch = -0.10 + sin(time * 0.38) * 0.05;
+  let roll = 0.22 + sin(glideT) * 0.12;
+  let lp = (worldP - center) / 1.18;
+  return oc_rot_z(oc_rot_x(oc_rot_y(lp, -yaw), -pitch), -roll);
+}
+
+fn jelly_center(idx: i32, time: f32) -> vec3f {
+  if (idx == 0) { return vec3f(-2.05 + sin(time * 0.32) * 0.18, 0.32 + sin(time * 0.95) * 0.14, -3.15); }
+  if (idx == 1) { return vec3f( 2.18 + cos(time * 0.28) * 0.18, -0.08 + sin(time * 0.88 + 1.8) * 0.14, -3.35); }
+  if (idx == 2) { return vec3f(-1.25 + cos(time * 0.24) * 0.22, 0.95 + sin(time * 0.82 + 3.4) * 0.12, -4.85); }
+  return vec3f( 1.45 + sin(time * 0.26) * 0.20, -0.58 + sin(time * 0.92 + 5.1) * 0.12, -4.55);
+}
+
+// Unified underwater world SDF (turtles + manta + 4 jellyfish + coral seabed)
+// Returns vec3f(sdf, matId, entityIdx)
+fn map_ocean_world(p: vec3f, time: f32) -> vec3f {
   var bestD = 1e5;
   var bestMat = 0.0;
   var bestIdx = -1.0;
 
+  // 1. Seabed + Coral Reefs + Kelp
+  let reef = map_seabed_reef(p, time);
+  if (reef.x < bestD) {
+    bestD = reef.x;
+    bestMat = reef.y;
+    bestIdx = 0.0;
+  }
+
+  // 2. Three Green Sea Turtles
   for (var i = 0; i < 3; i = i + 1) {
-    let pose = eval_turtle_pose(i, p, time, ptr);
+    let pose = eval_turtle_pose(i, p, time);
     let bSphere = length(pose.localP) * pose.scale - 1.48 * pose.scale;
     if (bSphere < bestD) {
       let dm = sd_sea_turtle(pose.localP, pose.phase);
@@ -297,37 +432,67 @@ fn map_turtles(p: vec3f, time: f32, ptr: vec2f) -> vec3f {
       }
     }
   }
+
+  // 3. Gliding Manta Ray overhead
+  let mp = eval_manta_local(p, time);
+  let mSphere = length(mp) * 1.18 - 2.25;
+  if (mSphere < bestD) {
+    let dManta = sd_manta_ray(mp, time * 1.55) * 1.18;
+    if (dManta < bestD) {
+      bestD = dManta;
+      bestMat = 5.0;
+      bestIdx = 0.0;
+    }
+  }
+
+  // 4. Four Bioluminescent Jellyfish
+  for (var j = 0; j < 4; j = j + 1) {
+    let jc = jelly_center(j, time);
+    let jp = (p - jc) / select(0.85, 1.05, j < 2);
+    let jScale = select(0.85, 1.05, j < 2);
+    let jSphere = length(jp - vec3f(0.0, -0.32, 0.0)) * jScale - 0.85 * jScale;
+    if (jSphere < bestD) {
+      let tilt = sin(time * 0.55 + f32(j) * 1.7) * 0.16;
+      let jRot = oc_rot_z(jp, tilt);
+      let dmJ = sd_jellyfish(jRot, time * 1.85 + f32(j) * 1.6);
+      let dWorld = dmJ.x * jScale;
+      if (dWorld < bestD) {
+        bestD = dWorld;
+        bestMat = dmJ.y;
+        bestIdx = f32(j);
+      }
+    }
+  }
+
   return vec3f(bestD, bestMat, bestIdx);
 }
 
-fn calc_turtle_normal(p: vec3f, time: f32, ptr: vec2f) -> vec3f {
-  let e = 0.0028;
+fn calc_ocean_normal(p: vec3f, time: f32) -> vec3f {
+  let e = 0.0034;
   let k1 = vec3f(1.0, -1.0, -1.0);
   let k2 = vec3f(-1.0, -1.0, 1.0);
   let k3 = vec3f(-1.0, 1.0, -1.0);
   let k4 = vec3f(1.0, 1.0, 1.0);
   return normalize(
-    k1 * map_turtles(p + k1 * e, time, ptr).x +
-    k2 * map_turtles(p + k2 * e, time, ptr).x +
-    k3 * map_turtles(p + k3 * e, time, ptr).x +
-    k4 * map_turtles(p + k4 * e, time, ptr).x
+    k1 * map_ocean_world(p + k1 * e, time).x +
+    k2 * map_ocean_world(p + k2 * e, time).x +
+    k3 * map_ocean_world(p + k3 * e, time).x +
+    k4 * map_ocean_world(p + k4 * e, time).x
   );
 }
 
-fn calc_turtle_ao(p: vec3f, n: vec3f, time: f32, ptr: vec2f) -> f32 {
+fn calc_ocean_ao(p: vec3f, n: vec3f, time: f32) -> f32 {
   var occ = 0.0;
   var w = 1.0;
   for (var i = 1; i <= 3; i = i + 1) {
-    let dist = 0.06 * f32(i);
-    let d = map_turtles(p + n * dist, time, ptr).x;
+    let dist = 0.08 * f32(i);
+    let d = map_ocean_world(p + n * dist, time).x;
     occ += (dist - d) * w;
     w *= 0.52;
   }
-  return clamp(1.0 - occ * 2.2, 0.35, 1.0);
+  return clamp(1.0 - occ * 1.85, 0.34, 1.0);
 }
 
-// Evaluates immersive deep-ocean water volume, sunlit surface ripples, volumetric god-rays,
-// and seamless curved LED aquarium floor caustics.
 fn render_ocean_backdrop(
   ro: vec3f,
   rd: vec3f,
@@ -336,62 +501,51 @@ fn render_ocean_backdrop(
   time: f32,
   ptr: vec2f
 ) -> vec3f {
-  // Deep ocean abyssal sapphire-to-radiant-turquoise vertical water column gradient (high Wonderia depth!)
   let upT = clamp(rd.y * 0.5 + 0.5, 0.0, 1.0);
-  let cAbyss = vec3f(0.004, 0.022, 0.082);
-  let cMid = vec3f(0.014, 0.115, 0.285);
-  let cCanopy = vec3f(0.055, 0.365, 0.560);
-  let cSunWindow = vec3f(0.30, 0.86, 0.98);
+  let cAbyss = vec3f(0.004, 0.024, 0.088);
+  let cMid = vec3f(0.015, 0.125, 0.305);
+  let cCanopy = vec3f(0.062, 0.405, 0.605);
+  let cSunWindow = vec3f(0.36, 0.90, 1.02);
 
-  var col = mix(cAbyss, cMid, smoothstep(0.12, 0.56, upT));
-  col = mix(col, cCanopy, smoothstep(0.52, 0.92, upT));
+  var col = mix(cAbyss, cMid, smoothstep(0.10, 0.54, upT));
+  col = mix(col, cCanopy, smoothstep(0.50, 0.90, upT));
 
-  // Snell's window bright undulating ocean surface overhead (when looking slightly up)
-  if (rd.y > 0.06) {
-    let tSurf = (4.6 - ro.y) / max(rd.y, 0.06);
-    if (tSurf > 0.0 && tSurf < 36.0) {
+  // Sparkling Snell's window ocean surface overhead (breathtaking when looking up!)
+  if (rd.y > 0.04) {
+    let tSurf = (4.8 - ro.y) / max(rd.y, 0.04);
+    if (tSurf > 0.0 && tSurf < 42.0) {
       let sp = ro + rd * tSurf;
-      let surfC = ocean_caustic(sp.xz * 0.28 + vec2f(time * 0.08, -time * 0.05), time * 0.9);
-      let snell = exp(-dot(sp.xz - vec2f(0.4, -3.5), sp.xz - vec2f(0.4, -3.5)) * 0.024);
-      let surfaceGlow = (0.35 + surfC * 0.82) * snell * smoothstep(0.06, 0.42, rd.y);
-      col += cSunWindow * surfaceGlow * 0.78;
+      let surfC = ocean_caustic(sp.xz * 0.26 + vec2f(time * 0.09, -time * 0.06), time * 0.95);
+      let waveRipple = sin(sp.x * 2.2 + time * 1.4) * cos(sp.z * 2.0 - time * 1.1) * 0.5 + 0.5;
+      let snell = exp(-dot(sp.xz - vec2f(0.4, -3.6), sp.xz - vec2f(0.4, -3.6)) * 0.020);
+      let surfaceGlow = (0.38 + surfC * 0.88 + waveRipple * 0.25) * snell * smoothstep(0.04, 0.36, rd.y);
+      col += cSunWindow * surfaceGlow * 0.86;
     }
   }
 
-  // Seamless curved deep-sea immersion floor (evokes Wonderia floor-to-ceiling LED dome)
-  if (rd.y < -0.05) {
-    let tFloor = (-2.35 - ro.y) / min(rd.y, -0.05);
-    if (tFloor > 0.0 && tFloor < 28.0) {
-      let fp = ro + rd * tFloor;
-      let floorC = ocean_caustic(fp.xz * 0.46 + vec2f(time * 0.06, time * 0.04), time);
-      let floorFade = exp(-tFloor * 0.14) * smoothstep(-0.05, -0.28, rd.y);
-      let floorTint = vec3f(0.02, 0.18, 0.30) + vec3f(0.16, 0.62, 0.74) * pow(floorC, 1.35) * 0.62;
-      col = mix(col, floorTint, floorFade * 0.72);
-    }
-  }
-
-  // Sweeping volumetric god-rays (curtains of sunlit turquoise light descending from surface)
+  // Sweeping volumetric sunlit god-rays descending through the ocean water column
   let pScreen = vec2f((uv.x - 0.5) * aspect, 0.5 - uv.y);
-  let sunOrigin = vec2f(0.24 + (ptr.x - 0.5) * 0.14, 1.18);
+  let sunOrigin = vec2f(0.22 + (ptr.x - 0.5) * 0.12, 1.18);
   let toSun = pScreen - sunOrigin;
   let rayAng = atan2(toSun.x, -toSun.y);
   let rayDist = length(toSun);
 
   let shaftA = simplex2d(vec2f(rayAng * 6.5 + time * 0.14, time * 0.08));
   let shaftB = simplex2d(vec2f(rayAng * 14.0 - time * 0.11 + 3.1, -time * 0.06));
-  let shafts = pow(smoothstep(-0.05, 0.76, shaftA * 0.64 + shaftB * 0.36), 1.75);
-  let rayMask = exp(-rayDist * 0.78) * smoothstep(-0.55, 0.48, pScreen.y);
-  col += vec3f(0.22, 0.78, 0.96) * shafts * rayMask * 0.66;
+  let shafts = pow(smoothstep(-0.05, 0.76, shaftA * 0.64 + shaftB * 0.36), 1.72);
+  let rayMask = exp(-rayDist * 0.72) * smoothstep(-0.58, 0.48, pScreen.y);
+  col += vec3f(0.24, 0.82, 0.98) * shafts * rayMask * 0.70;
 
-  // Soft underwater atmospheric caustic shimmer across mid-water column
-  let midCaustic = ocean_caustic(pScreen * 1.15 + vec2f(0.0, time * 0.04), time * 0.65);
-  col += vec3f(0.06, 0.32, 0.48) * midCaustic * smoothstep(-0.35, 0.45, pScreen.y) * 0.20;
+  // Distant sinuous fish-school silhouette ribbons drifting across deep sapphire water
+  let fishWave1 = sin(pScreen.x * 3.4 + time * 0.42) * 0.12 + 0.22;
+  let fishBand1 = exp(-pow((pScreen.y - fishWave1) * 7.0, 2.0));
+  let fishDots1 = pow(max(0.0, sin(pScreen.x * 48.0 - time * 2.4) * sin(pScreen.y * 54.0 + pScreen.x * 11.0)), 5.0);
+  col += vec3f(0.20, 0.68, 0.86) * fishBand1 * fishDots1 * 0.30;
 
-  // Distant subtle shoaling silhouette arc in deep background for scale
-  let fishWave = sin(pScreen.x * 3.8 + time * 0.45) * 0.14 + 0.18;
-  let fishBand = exp(-pow((pScreen.y - fishWave) * 7.5, 2.0));
-  let fishDots = pow(max(0.0, sin(pScreen.x * 46.0 - time * 2.2) * sin(pScreen.y * 52.0 + pScreen.x * 12.0)), 6.0);
-  col += vec3f(0.14, 0.56, 0.74) * fishBand * fishDots * 0.22;
+  let fishWave2 = cos(pScreen.x * 2.8 - time * 0.34) * 0.10 - 0.08;
+  let fishBand2 = exp(-pow((pScreen.y - fishWave2) * 8.5, 2.0));
+  let fishDots2 = pow(max(0.0, sin(pScreen.x * 58.0 + time * 2.0) * sin(pScreen.y * 62.0 - pScreen.x * 14.0)), 6.0);
+  col += vec3f(0.16, 0.58, 0.78) * fishBand2 * fishDots2 * 0.24;
 
   return col;
 }
@@ -400,14 +554,15 @@ export fn renderOceanZone(
   uv: vec2f,
   aspect: f32,
   time: f32,
+  camPos: vec3f,
+  camYaw: f32,
+  camPitch: f32,
   ptr: vec2f,
   pulse0: vec4f,
   pulse1: vec4f
 ) -> vec3f {
-  // Subtle responsive underwater camera sway (viewer stands inside immersive deep-ocean tunnel)
-  let camYaw = (ptr.x - 0.5) * 0.22;
-  let camPitch = (0.5 - ptr.y) * 0.14 + 0.03;
-  let ro = vec3f(sin(time * 0.22) * 0.08, 0.14 + cos(time * 0.31) * 0.04, 0.85);
+  // Free-swimming 1st-person underwater camera + gentle buoyant float
+  let ro = camPos + vec3f(sin(time * 0.26) * 0.05, cos(time * 0.34) * 0.035, 0.0);
 
   let cy = cos(camYaw);
   let sy = sin(camYaw);
@@ -418,139 +573,172 @@ export fn renderOceanZone(
   let up = cross(right, fwd);
 
   let ndc = vec2f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
-  let tanHalfFov = 0.54;
+  let tanHalfFov = 0.55;
   let rd = normalize(fwd + right * (ndc.x * aspect * tanHalfFov) + up * (ndc.y * tanHalfFov));
 
-  // 1. Seamless deep-ocean LED tunnel backdrop + volumetric god-rays
   var col = render_ocean_backdrop(ro, rd, uv, aspect, time, ptr);
+  let fogCol = mix(vec3f(0.016, 0.145, 0.33), vec3f(0.06, 0.38, 0.58), clamp(rd.y * 0.5 + 0.5, 0.0, 1.0));
 
-  // 2. Raymarch all 3 pure-WGSL SDF Sea Turtles
-  var t = 0.45;
+  // Raymarch the full underwater world (turtles, manta ray, jellyfish, coral seabed & kelp!)
+  var t = 0.32;
   var hitMat = 0.0;
   var hitIdx = -1.0;
   var hitPos = ro;
+  var jellyGlowAcc = vec3f(0.0);
 
-  for (var i = 0; i < 84; i = i + 1) {
+  for (var i = 0; i < 88; i = i + 1) {
     let p = ro + rd * t;
-    let dm = map_turtles(p, time, ptr);
-    if (dm.x < 0.0028) {
+    let dm = map_ocean_world(p, time);
+    if (dm.x < 0.0035) {
       hitMat = dm.y;
       hitIdx = dm.z;
       hitPos = p;
       break;
     }
-    // Safe Lipschitz factor (0.64) keeps thin flapping wing flippers razor-clean
-    t += max(0.012, dm.x * 0.64);
-    if (t > 10.5) {
+    // Accumulate delicate bioluminescent halo as ray grazes past jellyfish
+    if (dm.y > 5.5 && dm.y < 7.5 && dm.x < 0.35) {
+      let jTint = select(vec3f(0.24, 0.88, 1.08), vec3f(0.68, 0.44, 1.05), fract(dm.z * 0.5) > 0.25);
+      jellyGlowAcc += jTint * exp(-dm.x * 11.0) * 0.022;
+    }
+    t += max(0.014, dm.x * 0.68);
+    if (t > 14.5) {
       break;
     }
   }
 
   if (hitMat > 0.5) {
-    let n = calc_turtle_normal(hitPos, time, ptr);
+    let n = calc_ocean_normal(hitPos, time);
     let v = -rd;
-    let ao = calc_turtle_ao(hitPos, n, time, ptr);
-    let pose = eval_turtle_pose(i32(hitIdx + 0.5), hitPos, time, ptr);
-    let lp = pose.localP;
-
-    let sunDir = normalize(vec3f(0.18, 0.92, 0.34));
+    let ao = calc_ocean_ao(hitPos, n, time);
+    let sunDir = normalize(vec3f(0.18, 0.92, 0.32));
     let ndotl = max(dot(n, sunDir), 0.0);
     let wrapL = max(0.0, (dot(n, sunDir) + 0.42) / 1.42);
     let ndotv = max(dot(n, v), 0.001);
     let hVec = normalize(sunDir + v);
     let ndoth = max(dot(n, hVec), 0.0);
+    let fresnel = pow(1.0 - ndotv, 3.0);
 
-    // Animated caustic ribbons projected from ocean surface directly onto the turtle!
-    let projCaustic = ocean_caustic(hitPos.xz * 1.35 + vec2f(time * 0.18, -time * 0.12), time * 1.05);
+    let projCaustic = ocean_caustic(hitPos.xz * 1.15 + vec2f(time * 0.16, -time * 0.11), time * 1.05);
     let topFacing = smoothstep(-0.15, 0.72, n.y);
 
-    var albedo = vec3f(0.18, 0.38, 0.32);
-    var specPow = 28.0;
-    var specInt = 0.38;
-    var sssAmt = 0.25;
+    var surfCol = vec3f(0.0);
 
-    if (hitMat < 1.5) {
-      // Domed Green Sea Turtle Carapace: rich deep olive-emerald & warm tortoiseshell-amber hexagonal scutes
-      let hex = hex_scute_pattern(vec2f(lp.x * 4.6, (lp.z + 0.06) * 4.2));
-      let scuteEdge = smoothstep(0.015, 0.105, hex.x);
-      let mottle = fbmSimplex2d(lp.xz * 10.5 + vec2f(hex.y * 5.0, 0.0), 3, 2.0, 0.5);
-      let scuteCenter = mix(
-        vec3f(0.07, 0.20, 0.13),
-        vec3f(0.46, 0.30, 0.10),
-        clamp(0.30 + hex.y * 0.48 + mottle * 0.36, 0.0, 1.0)
+    if (hitMat < 4.5) {
+      // SEA TURTLES (mat 1..4)
+      let pose = eval_turtle_pose(i32(hitIdx + 0.5), hitPos, time);
+      let lp = pose.localP;
+      var albedo = vec3f(0.18, 0.38, 0.32);
+      var specPow = 28.0;
+      var specInt = 0.38;
+      var sssAmt = 0.24;
+
+      if (hitMat < 1.5) {
+        let hex = hex_scute_pattern(vec2f(lp.x * 4.6, (lp.z + 0.06) * 4.2));
+        let scuteEdge = smoothstep(0.015, 0.105, hex.x);
+        let mottle = fbmSimplex2d(lp.xz * 10.5 + vec2f(hex.y * 5.0, 0.0), 3, 2.0, 0.5);
+        let scuteCenter = mix(vec3f(0.07, 0.20, 0.13), vec3f(0.46, 0.30, 0.10), clamp(0.30 + hex.y * 0.48 + mottle * 0.36, 0.0, 1.0));
+        albedo = mix(vec3f(0.022, 0.055, 0.045), scuteCenter, scuteEdge);
+        albedo = mix(albedo, vec3f(0.44, 0.33, 0.16), smoothstep(0.08, -0.02, lp.y) * 0.44);
+        specPow = 54.0;
+        specInt = 0.68;
+      } else if (hitMat < 2.5) {
+        albedo = vec3f(0.56, 0.54, 0.42);
+        specPow = 18.0;
+        specInt = 0.18;
+      } else if (hitMat < 3.5) {
+        let scalePat = fbmSimplex2d(lp.xz * 15.0 + lp.yy * 9.0, 3, 2.0, 0.5);
+        albedo = mix(vec3f(0.048, 0.115, 0.108), vec3f(0.38, 0.42, 0.32), smoothstep(0.06, 0.52, scalePat) * 0.52);
+        specPow = 32.0;
+        specInt = 0.42;
+      } else {
+        albedo = vec3f(0.01, 0.015, 0.02);
+        specPow = 140.0;
+        specInt = 1.65;
+        sssAmt = 0.0;
+      }
+
+      let hemiAmb = mix(vec3f(0.018, 0.075, 0.165), vec3f(0.09, 0.36, 0.52), clamp(n.y * 0.5 + 0.5, 0.0, 1.0));
+      let diffuse = albedo * (vec3f(0.68, 1.02, 1.08) * (0.14 + 1.05 * ndotl) + hemiAmb * 0.62) * ao;
+      let causticL = albedo * vec3f(0.55, 1.15, 1.18) * pow(projCaustic, 1.6) * topFacing * 1.18;
+      let spec = vec3f(0.65, 0.98, 1.08) * pow(ndoth, specPow) * specInt * topFacing;
+      let rimGlow = vec3f(0.20, 0.86, 1.04) * fresnel * (0.48 + 0.52 * topFacing);
+      let sssGlow = vec3f(0.12, 0.62, 0.64) * sssAmt * fresnel * (0.4 + 0.6 * wrapL);
+      surfCol = diffuse + causticL + spec + rimGlow + sssGlow;
+    } else if (hitMat < 5.5) {
+      // MAJESTIC MANTA RAY (mat 5): deep velvety indigo-slate dorsum, luminous pale ivory belly & dorsal shoulder chevron
+      let mp = eval_manta_local(hitPos, time);
+      let isVentral = smoothstep(0.06, -0.14, n.y);
+      let shoulderChevron = smoothstep(0.32, 0.12, length(vec2f(abs(mp.x) - 0.28, mp.z - 0.18))) * (1.0 - isVentral);
+      var mAlbedo = mix(vec3f(0.025, 0.062, 0.125), vec3f(0.58, 0.72, 0.78), isVentral * 0.85);
+      mAlbedo = mix(mAlbedo, vec3f(0.28, 0.44, 0.54), shoulderChevron * 0.55);
+      let diffuse = mAlbedo * (vec3f(0.65, 0.98, 1.06) * (0.18 + 0.95 * ndotl) + vec3f(0.05, 0.22, 0.36)) * ao;
+      let causticL = mAlbedo * vec3f(0.45, 1.05, 1.14) * pow(projCaustic, 1.55) * topFacing * 0.95;
+      let spec = vec3f(0.55, 0.95, 1.08) * pow(ndoth, 44.0) * 0.52;
+      let rim = vec3f(0.24, 0.88, 1.08) * fresnel * 0.68;
+      surfCol = diffuse + causticL + spec + rim;
+    } else if (hitMat < 7.5) {
+      // BIOLUMINESCENT JELLYFISH (mat 6 bell, mat 7 glowing tentacles!)
+      let isAlt = fract(hitIdx * 0.5) > 0.25;
+      let jPrimary = select(vec3f(0.18, 0.86, 1.12), vec3f(0.76, 0.42, 1.08), isAlt);
+      let jCore = select(vec3f(0.68, 0.98, 1.12), vec3f(1.08, 0.62, 0.78), isAlt);
+      let pulseGlow = 0.78 + 0.28 * sin(time * 2.2 + hitIdx * 1.6);
+      if (hitMat < 6.5) {
+        // Translucent glowing bell: bright Fresnel rim + glowing internal core
+        let bellGlow = jPrimary * (0.32 + fresnel * 1.45) + jCore * pow(ndotv, 1.8) * 0.55;
+        surfCol = mix(col * 0.48, bellGlow * pulseGlow, clamp(0.42 + fresnel * 0.58, 0.0, 1.0));
+      } else {
+        // Glowing diaphanous tentacles
+        surfCol = (jPrimary * 0.85 + jCore * 0.55) * (0.65 + fresnel * 0.85) * pulseGlow;
+      }
+    } else if (hitMat < 8.5) {
+      // SCULPTED SANDY SEABED WITH VIVID DANCING CAUSTIC WEB (rich deep marine shadow contrast!)
+      let sandGrain = fbmSimplex2d(hitPos.xz * 4.2, 3, 2.0, 0.5) * 0.07;
+      let sandAlbedo = vec3f(0.085, 0.205, 0.285) + vec3f(0.04, 0.07, 0.06) * sandGrain;
+      let causticNet = pow(ocean_caustic(hitPos.xz * 0.72 + vec2f(time * 0.08, -time * 0.06), time * 0.92), 1.65);
+      let diffuse = sandAlbedo * (vec3f(0.28, 0.62, 0.78) * (0.28 + 0.85 * ndotl)) * ao;
+      let causticBoost = vec3f(0.18, 0.76, 0.90) * causticNet * 0.72;
+      surfCol = diffuse + causticBoost;
+    } else if (hitMat < 9.5) {
+      // CORAL REEF OUTCROPS & BRANCHING CORALS (deep ocean reef silhouettes with warm rose/amber coral accents!)
+      let cHash = fbmSimplex2d(hitPos.xz * 1.8 + hitPos.yy * 2.2, 3, 2.0, 0.5);
+      let coralTint = mix(
+        vec3f(0.045, 0.14, 0.22),
+        mix(vec3f(0.46, 0.19, 0.26), vec3f(0.38, 0.26, 0.14), smoothstep(-0.1, 0.4, cHash)),
+        smoothstep(-0.22, 0.32, cHash)
       );
-      let scuteRim = vec3f(0.022, 0.055, 0.045);
-      albedo = mix(scuteRim, scuteCenter, scuteEdge);
-      // Warm golden-ochre marginal trim along shell skirt
-      let rimBand = smoothstep(0.08, -0.02, lp.y);
-      albedo = mix(albedo, vec3f(0.44, 0.33, 0.16), rimBand * 0.44);
-      specPow = 54.0;
-      specInt = 0.68;
-      sssAmt = 0.10;
-    } else if (hitMat < 2.5) {
-      // Warm creamy-sand plastron (underbelly)
-      let plGrain = fbmSimplex2d(lp.xz * 6.0, 2, 2.0, 0.5) * 0.06;
-      albedo = vec3f(0.56, 0.54, 0.42) + vec3f(plGrain);
-      specPow = 18.0;
-      specInt = 0.18;
-      sssAmt = 0.16;
-    } else if (hitMat < 3.5) {
-      // Contrasting dark olive-slate skin with crisp pale-sand scale plates along flippers & head
-      let scalePat = fbmSimplex2d(lp.xz * 15.0 + lp.yy * 9.0, 3, 2.0, 0.5);
-      let scaleSpots = smoothstep(0.06, 0.52, scalePat);
-      let darkScale = vec3f(0.048, 0.115, 0.108);
-      let paleEdge = vec3f(0.38, 0.42, 0.32);
-      albedo = mix(darkScale, paleEdge, scaleSpots * 0.52 + smoothstep(0.50, 0.98, abs(lp.x)) * 0.18);
-      specPow = 32.0;
-      specInt = 0.42;
-      sssAmt = 0.30;
+      let causticL = vec3f(0.18, 0.70, 0.86) * pow(projCaustic, 1.6) * topFacing * 0.52;
+      surfCol = coralTint * (vec3f(0.38, 0.72, 0.88) * (0.22 + 0.85 * ndotl) + vec3f(0.03, 0.12, 0.22)) * ao + causticL;
     } else {
-      // Glossy dark expressive sea-turtle eye
-      albedo = vec3f(0.01, 0.015, 0.02);
-      specPow = 140.0;
-      specInt = 1.65;
-      sssAmt = 0.0;
+      // SWAYING KELP / SEAWEED FRONDS (translucent backlit deep emerald-teal silhouettes!)
+      let kelpAlbedo = vec3f(0.032, 0.17, 0.15);
+      let backLit = vec3f(0.09, 0.48, 0.42) * (0.32 + fresnel * 0.85 + wrapL * 0.42);
+      surfCol = (kelpAlbedo * (0.32 + ndotl * 0.78) + backLit * 0.48) * ao;
     }
 
-    // Sculpted 3D underwater sunlight + rich shadows + dancing overhead caustics!
-    let keyCol = vec3f(0.68, 1.02, 1.08);
-    let ambTop = vec3f(0.09, 0.36, 0.52);
-    let ambBot = vec3f(0.018, 0.075, 0.165);
-    let hemiAmb = mix(ambBot, ambTop, clamp(n.y * 0.5 + 0.5, 0.0, 1.0));
-
-    let diffuse = albedo * (keyCol * (0.14 + 1.05 * ndotl) + hemiAmb * 0.62) * ao;
-    let causticLight = albedo * vec3f(0.55, 1.15, 1.18) * pow(projCaustic, 1.65) * topFacing * 1.18;
-    let spec = vec3f(0.65, 0.98, 1.08) * pow(ndoth, specPow) * specInt * (0.35 + 0.65 * projCaustic) * topFacing;
-
-    // Crisp translucent cyan Fresnel rim separating turtle cleanly from deep sapphire water
-    let fresnel = pow(1.0 - ndotv, 3.2);
-    let rimGlow = vec3f(0.20, 0.86, 1.04) * fresnel * (0.48 + 0.52 * topFacing);
-    let sssGlow = vec3f(0.12, 0.62, 0.64) * sssAmt * fresnel * (0.4 + 0.6 * wrapL);
-
-    let turtleCol = diffuse + causticLight + spec + rimGlow + sssGlow;
-
-    // Underwater depth scattering (Hero turtle #0 stays ultra-crisp & high-contrast; companions sit in blue depth)
-    let waterFog = 1.0 - exp(-max(0.0, t - 2.35) * 0.22);
-    let fogCol = mix(vec3f(0.018, 0.14, 0.32), vec3f(0.06, 0.36, 0.55), clamp(rd.y * 0.5 + 0.5, 0.0, 1.0));
-    col = mix(turtleCol, fogCol, clamp(waterFog, 0.0, 0.72));
+    // Underwater depth scattering (keeps foreground creatures razor-crisp while reef & distant life melt into blue)
+    let isJelly = hitMat > 5.5 && hitMat < 7.5;
+    let fogRate = select(0.155, 0.085, isJelly);
+    let waterFog = 1.0 - exp(-max(0.0, t - 1.95) * fogRate);
+    col = mix(surfCol, fogCol, clamp(waterFog, 0.0, 0.82));
   }
 
-  // Interactive click underwater caustic ripples (delicate translucent wave rings, never washing out the turtle!)
+  col += jellyGlowAcc;
+
+  // Interactive click underwater caustic ripples (delicate translucent wave rings, zero floating badges!)
   for (var s = 0; s < 2; s = s + 1) {
     let pulse = select(pulse1, pulse0, s == 0);
     if (pulse.w > 0.001) {
       let dVec = (uv - pulse.xy) * vec2f(aspect, 1.0);
       let d = length(dVec);
-      let ring1 = exp(-pow((d - pulse.z) * 78.0, 2.0));
-      let ring2 = exp(-pow((d - pulse.z * 0.80) * 92.0, 2.0)) * 0.45;
+      let ring1 = exp(-pow((d - pulse.z) * 76.0, 2.0));
+      let ring2 = exp(-pow((d - pulse.z * 0.78) * 90.0, 2.0)) * 0.48;
       let shimmer = 0.78 + 0.22 * sin(atan2(dVec.y, dVec.x) * 8.0 + time * 4.2);
       col += vec3f(0.30, 0.94, 1.08) * (ring1 + ring2) * shimmer * pulse.w * 0.46;
     }
   }
 
-  // Soft bioluminescent aura following the visitor's pointer
   let dPtr = length((uv - ptr) * vec2f(aspect, 1.0));
-  col += vec3f(0.16, 0.76, 0.92) * exp(-dPtr * 7.5) * 0.12;
+  col += vec3f(0.14, 0.74, 0.90) * exp(-dPtr * 7.5) * 0.10;
 
   return max(col, vec3f(0.0));
 }

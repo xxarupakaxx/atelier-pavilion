@@ -1,14 +1,15 @@
 import { linearToSrgb3, tonemapAces } from "@vgpu/wgsl-std/color";
 import { hash2 } from "@vgpu/wgsl-std/hash";
 
-// Final HDR Film Composite for YOSHIKI ATELIER PAVILION
+// Final HDR Film Composite for YOSHIKI ATELIER PAVILION v2
 // Combines HDR World + 32K Particles + Adaptive Bloom, shockwave optical warp & RGB dispersion
-// (cleanly disabled in Light Room and restrained in Main Hall), adaptive daylight/ACES tone mapping,
-// subtle vignette, and fine film grain.
+// (cleanly disabled in Light Room & aligned Prism Arupaka, restrained in Main Hall),
+// adaptive daylight / vivid-prism / ACES tone mapping, subtle vignette, and fine film grain.
 
 struct CompositeParams {
   time_aspect_bloom_chroma: vec4f,
   lightMode_speed_overdrive_grain: vec4f,
+  prismColorMode_unused: vec4f, // x = prism faithful color mode (0..1)
   pulse0: vec4f,
   pulse1: vec4f,
 }
@@ -23,6 +24,17 @@ fn tonemapPavilionLight(c: vec3f) -> vec3f {
   return x / (vec3f(1.0) + x * 0.16);
 }
 
+// Saturation-preserving highlight curve so aligned PRISM ARUPAKA reproduces the exact RGB icon colors!
+fn tonemapPrismFaithful(c: vec3f) -> vec3f {
+  let x = max(c, vec3f(0.0));
+  let m = max(x.r, max(x.g, x.b));
+  if (m <= 1.0) {
+    return x;
+  }
+  let mapped = 1.0 + (m - 1.0) / (1.0 + (m - 1.0) * 1.45);
+  return min(x * (mapped / m), vec3f(1.0));
+}
+
 @fragment
 fn fs_main(@location(0) uv: vec2f) -> @location(0) vec4f {
   let time = u.time_aspect_bloom_chroma.x;
@@ -34,6 +46,7 @@ fn fs_main(@location(0) uv: vec2f) -> @location(0) vec4f {
   let speed = u.lightMode_speed_overdrive_grain.y;
   let overdrive = u.lightMode_speed_overdrive_grain.z;
   let grainAmt = u.lightMode_speed_overdrive_grain.w;
+  let prismColorMode = clamp(u.prismColorMode_unused.x, 0.0, 1.0);
 
   var disp = vec2f(0.0);
   var shockChroma = 0.0;
@@ -74,13 +87,14 @@ fn fs_main(@location(0) uv: vec2f) -> @location(0) vec4f {
   let hdr = sceneCol + bloomCol * bloomAmt;
 
   let mappedDark = tonemapAces(hdr * 1.08);
+  let mappedPrism = tonemapPrismFaithful(hdr);
   let mappedLight = tonemapPavilionLight(hdr);
-  var col = mix(mappedDark, mappedLight, lightMode);
+  var col = mix(mix(mappedDark, mappedPrism, prismColorMode), mappedLight, lightMode);
 
   let vigDist = length(fromCenter * vec2f(1.06, 1.0));
   let vigDark = 1.0 - smoothstep(0.45, 0.98, vigDist) * 0.24;
   let vigLight = 1.0 - smoothstep(0.55, 0.99, vigDist) * 0.07;
-  col *= mix(vigDark, vigLight, lightMode);
+  col *= mix(vigDark, vigLight, max(lightMode, prismColorMode * 0.65));
 
   col = linearToSrgb3(clamp(col, vec3f(0.0), vec3f(1.0)));
 

@@ -1,7 +1,8 @@
-// 32,768-particle WebGPU Compute Shader for YOSHIKI ATELIER PAVILION
-// Single unified storage buffer updating 100% of 32,768 particles every frame across all 5 spaces:
+// 32,768-particle WebGPU Compute Shader for YOSHIKI ATELIER PAVILION v2
+// Single unified storage buffer updating 100% of 32,768 particles every frame across all 6 spaces:
+// - PRISM ARUPAKA:   delicate floating R/G/B optical dust drifting through projector cones
 // - MAIN HALL:       quiet sunlit dust motes floating through the oculus beams
-// - DIVE TO BLUE:    glowing bioluminescent plankton, rising micro-bubbles & shoaling currents
+// - DIVE TO BLUE:    glowing plankton, rising bubble columns & 2 sinuous silver fish schools!
 // - GLASS SHATTER:   high-velocity radial stardust streaming out from behind breaking glass
 // - 32K SURGE:       full-power 32,768-particle gravity vortex, crystal core eddies & shockwaves
 // - AFTERGLOW:       rising twilight golden embers responding to optical shockwaves
@@ -15,7 +16,8 @@ struct Particle {
 struct SimParams {
   time_dt_speed_aspect: vec4f,
   zoneWeights0: vec4f, // x = hall, y = ocean, z = surge, w = afterglow
-  zoneWeights1: vec4f, // x = lightroom, y = shatter, z = overdrive, w = unused
+  zoneWeights1: vec4f, // x = lightroom, y = shatter, z = overdrive, w = wPrism
+  prismParams: vec4f,  // x = wPrism, y = prismYaw, z = prismPitch, w = prismAlign
   pointer: vec4f,      // xy = world pointer, zw = pointer velocity
   pulse0: vec4f,       // xy = origin, z = ring radius, w = force
   pulse1: vec4f,
@@ -60,8 +62,8 @@ fn applyPulse(
   let dir = delta / dist;
   let tangent = vec2f(-dir.y, dir.x);
   let force = (band * 6.8 + corePush * 3.2) * pulse.w;
-  // In DIVE TO BLUE, clicks also loft buoyant bubbles upward!
-  let buoy = vec2f(0.0, (band * 2.4 + corePush * 3.6) * pulse.w * oceanMode);
+  // In DIVE TO BLUE, clicks loft a dramatic column of rising buoyant bubbles!
+  let buoy = vec2f(0.0, (band * 2.8 + corePush * 4.5) * pulse.w * oceanMode);
   let newVel = vel_in + (dir * force + tangent * band * pulse.w * 2.0 + buoy) * dt;
   let newEnergy = min(2.5, energy_in + (band * 1.85 + corePush * 0.85) * pulse.w);
   return vec3f(newVel, newEnergy);
@@ -113,6 +115,8 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
   let wLightRoom = u.zoneWeights1.x;
   let shatter = u.zoneWeights1.y;
   let overdrive = u.zoneWeights1.z;
+  let wPrism = u.prismParams.x;
+  let prismAlign = u.prismParams.w;
   let isShatter = smoothstep(0.01, 0.15, shatter) * (1.0 - smoothstep(0.88, 0.99, shatter));
 
   let ptrPos = u.pointer.xy;
@@ -128,6 +132,19 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
 
   let angleSeed = seed * 6.2831853 + time * (0.28 + hueKind * 0.35);
 
+  // 0. PRISM ARUPAKA: Delicate optical R/G/B studio dust floating around the light sculpture
+  if (wPrism > 0.01) {
+    let rad = length(pos) + 0.001;
+    let outDir = pos / rad;
+    let swirl = vec2f(-outDir.y, outDir.x);
+    let orbitVel = swirl * (0.12 + hueKind * 0.10) + vec2f(cos(angleSeed) * 0.06, sin(angleSeed * 0.8) * 0.05);
+    // When icon aligns, gently sweep stray motes outward to frame the glowing icon cleanly!
+    let clearCenter = outDir * smoothstep(0.75, 0.18, rad) * prismAlign * 0.55;
+    vel = mix(vel, orbitVel + clearCenter, dt * 2.2 * wPrism);
+    z = mix(z, 0.72 + fract(seed * 9.7) * 1.55, dt * 1.5 * wPrism);
+    energy = mix(energy, 0.38 + prismAlign * 0.35 + 0.18 * sin(time * 2.2 + seed * 17.0), dt * 2.4 * wPrism);
+  }
+
   // 1. MAIN HALL: Gentle sunlit architectural dust motes drifting across the oculus beam
   if (wHall > 0.01) {
     let drift = vec2f(cos(angleSeed) * 0.14 + 0.04, sin(angleSeed * 0.72) * 0.10 + 0.05);
@@ -136,42 +153,49 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     energy = mix(energy, 0.28 + 0.12 * sin(time * 1.5 + seed * 14.0), dt * 2.2 * wHall);
   }
 
-  // 2. ZONE 01 (DIVE TO BLUE): 32,768 bioluminescent plankton, rising bubbles & shoaling currents!
+  // 2. ZONE 01 (DIVE TO BLUE): Full 32,768 underwater ecosystem!
+  //   hueKind < 0.48: glowing deep-sea plankton drifting gently in ocean currents
+  //   hueKind 0.48..0.74: rising bubble columns ascending from reef vents & click bursts
+  //   hueKind >= 0.74: 2 sinuous coordinated schools of shimmering silver reef fish!
   if (wOcean > 0.01) {
-    // 3 distinct aquatic behaviors partitioned cleanly across hueKind:
-    //   hueKind < 0.62: glowing deep-sea plankton drifting gently in sinusoidal ocean currents
-    //   hueKind 0.62..0.85: buoyant rising micro-bubbles shimmering upward toward Snell's window
-    //   hueKind >= 0.85: coordinated shimmering light-fish / krill ribbon shoaling across mid-water
     var targetVel = vec2f(0.0);
-    if (hueKind < 0.62) {
-      let current = vec2f(
-        0.16 + sin(pos.y * 2.4 + time * 0.65 + seed * 5.0) * 0.14,
-        cos(pos.x * 1.9 - time * 0.55 + seed * 7.0) * 0.10 + 0.03
+    if (hueKind < 0.48) {
+      targetVel = vec2f(
+        0.15 + sin(pos.y * 2.4 + time * 0.65 + seed * 5.0) * 0.13,
+        cos(pos.x * 1.9 - time * 0.55 + seed * 7.0) * 0.09 + 0.03
       );
-      targetVel = current;
-    } else if (hueKind < 0.85) {
-      // Rising effervescent bubbles
-      let wobble = sin(time * 3.8 + seed * 42.0) * 0.16;
-      targetVel = vec2f(wobble, 0.34 + fract(seed * 11.3) * 0.32);
+    } else if (hueKind < 0.74) {
+      // Rising effervescent bubble streams clustered near 3 underwater vent columns
+      let ventX = select(select(-1.05, 0.18, seed > 0.33), 1.15, seed > 0.66);
+      let pullVent = (ventX - pos.x) * 0.32;
+      let wobble = sin(time * 4.2 + seed * 42.0 + pos.y * 3.0) * 0.15;
+      targetVel = vec2f(wobble + pullVent, 0.38 + fract(seed * 11.3) * 0.34);
     } else {
-      // Graceful shoaling school weaving across the underwater tunnel
-      let ribbonY = sin(pos.x * 1.45 + time * 0.48) * 0.42 + 0.12;
+      // Two opposing graceful schools of silver fish weaving through the water column!
+      let upperSchool = seed > 0.5;
+      let dirX = select(-1.0, 1.0, upperSchool);
+      let ribbonY = select(
+        cos(pos.x * 1.35 - time * 0.52) * 0.30 - 0.24,
+        sin(pos.x * 1.55 + time * 0.58) * 0.36 + 0.34,
+        upperSchool
+      );
       let toRibbon = ribbonY - pos.y;
-      targetVel = vec2f(0.58 + 0.18 * sin(time * 0.9 + seed * 6.0), toRibbon * 1.6 + sin(time * 2.2 + pos.x * 4.0) * 0.12);
+      targetVel = vec2f(
+        dirX * (0.64 + 0.18 * sin(time * 1.1 + seed * 9.0)),
+        toRibbon * 2.1 + sin(time * 2.8 + pos.x * 4.5) * 0.14
+      );
     }
 
-    // Gentle attraction & luminous curl following the visitor's pointer
     let toPtr = ptrPos - pos;
     let dPtr = length(toPtr) + 0.001;
     let ptrPull = exp(-dPtr * 1.85);
     let dirPtr = toPtr / dPtr;
     let swirlPtr = vec2f(-dirPtr.y, dirPtr.x);
-    let ptrForce = (dirPtr * 0.38 + swirlPtr * 0.62) * ptrPull + ptrVel * 0.75 * ptrPull;
+    let ptrForce = (dirPtr * 0.36 + swirlPtr * 0.58) * ptrPull + ptrVel * 0.70 * ptrPull;
 
-    vel = mix(vel, targetVel + ptrForce, dt * 2.6 * wOcean);
-    // Gentle ocean depth circulation
+    vel = mix(vel, targetVel + ptrForce, dt * 2.7 * wOcean);
     z -= (0.04 + hueKind * 0.06) * dt * wOcean;
-    energy = mix(energy, 0.42 + ptrPull * 0.95 + 0.25 * sin(time * 2.2 + seed * 19.0), dt * 2.8 * wOcean);
+    energy = mix(energy, 0.44 + ptrPull * 0.90 + 0.26 * sin(time * 2.2 + seed * 19.0), dt * 2.8 * wOcean);
   }
 
   // 3. VORONOI GLASS SHATTER: radial stardust explosion streaming out of obsidian chasm
@@ -242,7 +266,6 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     vel = mix(vel, orbit, dt * 1.8 * wLightRoom);
   }
 
-  // High-pressure Shockwave / Underwater Bubble Pulses
   let p0Res = applyPulse(pos, vel, energy, u.pulse0, dt, wOcean);
   vel = p0Res.xy;
   energy = p0Res.z;
@@ -257,19 +280,19 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
 
   pos += vel * dt;
 
-  // Respawn particles leaving view bounds
   let boundX = aspect * 1.65 + 0.35;
   let boundY = 1.65;
   if (z < 0.12 || z > 2.85 || abs(pos.x) > boundX || abs(pos.y) > boundY) {
     let rnd = hash21(f32(idx) * 0.0137 + fract(time * 0.173) * 97.3);
     if (wOcean > 0.45) {
-      // Respawn bubbles at ocean floor, shoaling fish at left edge, plankton throughout volume
-      if (hueKind >= 0.62 && hueKind < 0.85) {
-        pos = vec2f((rnd.x - 0.5) * 2.4 * aspect, -1.25 - rnd.y * 0.25);
-        vel = vec2f(0.0, 0.35 + rnd.y * 0.25);
-      } else if (hueKind >= 0.85) {
-        pos = vec2f(-aspect * 1.45, (rnd.y - 0.5) * 1.6);
-        vel = vec2f(0.55, 0.0);
+      if (hueKind >= 0.48 && hueKind < 0.74) {
+        let ventX = select(select(-1.05, 0.18, seed > 0.33), 1.15, seed > 0.66);
+        pos = vec2f(ventX + (rnd.x - 0.5) * 0.55, -1.28 - rnd.y * 0.25);
+        vel = vec2f(0.0, 0.38 + rnd.y * 0.28);
+      } else if (hueKind >= 0.74) {
+        let upperSchool = seed > 0.5;
+        pos = vec2f(select(aspect * 1.45, -aspect * 1.45, upperSchool), (rnd.y - 0.5) * 1.4);
+        vel = vec2f(select(-0.62, 0.62, upperSchool), 0.0);
       } else {
         pos = vec2f((rnd.x - 0.5) * 2.6 * aspect, (rnd.y - 0.5) * 2.2);
         vel = vec2f(0.12, 0.04);
