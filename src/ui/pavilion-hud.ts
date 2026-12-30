@@ -1,4 +1,11 @@
-import { CREATOR_INFO, PORTAL_ZONES, type ExhibitId, type ZoneId } from "../data/pavilion.ts";
+import {
+  CHRONICLE_MODES,
+  CREATOR_INFO,
+  PORTAL_ZONES,
+  type ChronicleMode,
+  type ExhibitId,
+  type ZoneId,
+} from "../data/pavilion.ts";
 import type { PavilionSnapshot } from "../state/pavilion-store.ts";
 
 export interface HudCallbacks {
@@ -7,6 +14,7 @@ export interface HudCallbacks {
   onToggleMap: () => void;
   onToggleSound: () => void;
   onToggleRoomLight: () => void;
+  onSelectChronicleMode: (mode: ChronicleMode) => void;
   onTouchMove: (dir: "forward" | "backward", active: boolean) => void;
 }
 
@@ -17,6 +25,7 @@ const ZONE_LABELS: Record<ZoneId, string> = {
   surge: "02 32K SURGE",
   afterglow: "03 AFTERGLOW",
   lightroom: "04 LIGHT ROOM",
+  chronicle: "05 CHRONICLE",
 };
 
 export class PavilionHud {
@@ -49,6 +58,12 @@ export class PavilionHud {
   private readonly lightroomRightLabel: HTMLElement;
   private readonly lightroomToggleBtn: HTMLButtonElement;
   private readonly lightroomSplitMarker: HTMLElement;
+
+  private readonly chronicleHud: HTMLElement;
+  private readonly chronicleTelemetry: HTMLElement;
+  private readonly chronicleWhisperDesktop: HTMLElement;
+  private readonly chronicleWhisperTouch: HTMLElement;
+  private readonly chronicleModeBtns = new Map<ChronicleMode, HTMLButtonElement>();
 
   private readonly mapModal: HTMLElement;
   private readonly mapZoneButtons = new Map<ZoneId, HTMLButtonElement>();
@@ -142,6 +157,24 @@ export class PavilionHud {
         </div>
       </div>
 
+      <div class="chronicle-hud" data-role="chronicle-hud" hidden>
+        <div class="chronicle-telemetry" data-role="chronicle-telemetry">360° MONITOR THEATER</div>
+        <nav class="chronicle-modes" aria-label="Chronicle mode selector">
+          ${CHRONICLE_MODES.map(
+            (m, i) => `
+            ${i > 0 ? '<span class="hud-sep" aria-hidden="true">/</span>' : ""}
+            <button type="button" class="chronicle-mode-link" data-chronicle-mode="${m.mode}" aria-pressed="${m.mode === 0 ? "true" : "false"}">
+              <span class="cm-code">${m.code}</span>
+              <span class="cm-label">${m.label}</span>
+            </button>`
+          ).join("")}
+        </nav>
+        <div class="chronicle-whisper">
+          <span class="hint-desktop" data-role="chronicle-whisper-desktop">DRAG / ←→↑↓ LOOK 360° · CLICK MONITOR TO FOCUS · 1 / 2 / 3 SWITCH</span>
+          <span class="hint-touch" data-role="chronicle-whisper-touch">DRAG 360° LOOK · TAP MONITOR TO FOCUS</span>
+        </div>
+      </div>
+
       <div class="map-modal" data-role="map-modal" hidden role="dialog" aria-modal="true" aria-label="Pavilion Floor Map and Information">
         <div class="map-backdrop" data-role="map-backdrop"></div>
         <div class="map-sheet">
@@ -156,58 +189,64 @@ export class PavilionHud {
           <div class="map-grid">
             <section class="map-plan-card" aria-label="Interactive Floor Map">
               <div class="map-card-label">PAVILION FLOOR MAP — SELECT ZONE TO ENTER</div>
-              <svg class="floor-svg" viewBox="0 0 480 286" role="img" aria-label="Pavilion architectural floor plan">
+              <svg class="floor-svg" viewBox="0 0 480 296" role="img" aria-label="Pavilion 6-portal architectural floor plan">
                 <defs>
                   <linearGradient id="hallGrad" x1="0" y1="0" x2="0" y2="1">
                     <stop offset="0%" stop-color="#e2e8f0" stop-opacity="0.20" />
                     <stop offset="100%" stop-color="#94a3b8" stop-opacity="0.05" />
                   </linearGradient>
                 </defs>
-                <circle cx="240" cy="176" r="102" fill="url(#hallGrad)" stroke="rgba(226,232,240,0.28)" stroke-width="1.2" />
-                <circle cx="240" cy="176" r="46" fill="none" stroke="rgba(226,232,240,0.20)" stroke-dasharray="3 4" />
-                <line x1="240" y1="176" x2="72" y2="132" stroke="rgba(163,230,53,0.42)" stroke-width="1.1" />
-                <line x1="240" y1="176" x2="140" y2="66" stroke="rgba(34,211,238,0.42)" stroke-width="1.1" />
-                <line x1="240" y1="176" x2="240" y2="44" stroke="rgba(56,189,248,0.42)" stroke-width="1.1" />
-                <line x1="240" y1="176" x2="340" y2="66" stroke="rgba(245,158,11,0.42)" stroke-width="1.1" />
-                <line x1="240" y1="176" x2="408" y2="132" stroke="rgba(251,146,60,0.42)" stroke-width="1.1" />
+                <circle cx="240" cy="192" r="102" fill="url(#hallGrad)" stroke="rgba(226,232,240,0.28)" stroke-width="1.2" />
+                <circle cx="240" cy="192" r="46" fill="none" stroke="rgba(226,232,240,0.20)" stroke-dasharray="3 4" />
+                <line x1="240" y1="192" x2="58" y2="155" stroke="rgba(163,230,53,0.42)" stroke-width="1.1" />
+                <line x1="240" y1="192" x2="96" y2="85" stroke="rgba(34,211,238,0.42)" stroke-width="1.1" />
+                <line x1="240" y1="192" x2="184" y2="37" stroke="rgba(56,189,248,0.42)" stroke-width="1.1" />
+                <line x1="240" y1="192" x2="296" y2="37" stroke="rgba(245,158,11,0.42)" stroke-width="1.1" />
+                <line x1="240" y1="192" x2="384" y2="85" stroke="rgba(251,146,60,0.42)" stroke-width="1.1" />
+                <line x1="240" y1="192" x2="422" y2="155" stroke="rgba(56,232,255,0.48)" stroke-width="1.1" />
 
                 <g class="svg-zone" data-svg-zone="prism" tabindex="0">
-                  <rect x="14" y="108" width="110" height="44" rx="4" fill="rgba(77,124,15,0.34)" stroke="#a3e635" stroke-width="1.3" />
-                  <text x="69" y="127" text-anchor="middle" fill="#f8fafc" font-size="9.5" font-weight="600">00 PRISM ARUPAKA</text>
-                  <text x="69" y="142" text-anchor="middle" fill="#d9f99d" font-size="8">RGB ICON SCULPTURE</text>
+                  <rect x="8" y="134" width="100" height="42" rx="4" fill="rgba(77,124,15,0.34)" stroke="#a3e635" stroke-width="1.3" />
+                  <text x="58" y="152" text-anchor="middle" fill="#f8fafc" font-size="9" font-weight="600">00 PRISM ARUPAKA</text>
+                  <text x="58" y="166" text-anchor="middle" fill="#d9f99d" font-size="7.5">RGB SCULPTURE</text>
                 </g>
                 <g class="svg-zone" data-svg-zone="ocean" tabindex="0">
-                  <rect x="86" y="42" width="104" height="44" rx="4" fill="rgba(14,116,144,0.36)" stroke="#22d3ee" stroke-width="1.3" />
-                  <text x="138" y="61" text-anchor="middle" fill="#f8fafc" font-size="9.5" font-weight="600">01 DIVE TO BLUE</text>
-                  <text x="138" y="76" text-anchor="middle" fill="#bae6fd" font-size="8">OCEAN ECOSYSTEM</text>
+                  <rect x="46" y="64" width="100" height="42" rx="4" fill="rgba(14,116,144,0.36)" stroke="#22d3ee" stroke-width="1.3" />
+                  <text x="96" y="82" text-anchor="middle" fill="#f8fafc" font-size="9" font-weight="600">01 DIVE TO BLUE</text>
+                  <text x="96" y="96" text-anchor="middle" fill="#bae6fd" font-size="7.5">OCEAN ECOSYSTEM</text>
                 </g>
                 <g class="svg-zone" data-svg-zone="surge" tabindex="0">
-                  <rect x="192" y="16" width="96" height="44" rx="4" fill="rgba(2,132,199,0.34)" stroke="#38bdf8" stroke-width="1.3" />
-                  <text x="240" y="35" text-anchor="middle" fill="#f8fafc" font-size="9.5" font-weight="600">02 32K SURGE</text>
-                  <text x="240" y="50" text-anchor="middle" fill="#bae6fd" font-size="8">SHATTER ARENA</text>
+                  <rect x="136" y="16" width="96" height="42" rx="4" fill="rgba(2,132,199,0.34)" stroke="#38bdf8" stroke-width="1.3" />
+                  <text x="184" y="34" text-anchor="middle" fill="#f8fafc" font-size="9" font-weight="600">02 32K SURGE</text>
+                  <text x="184" y="48" text-anchor="middle" fill="#bae6fd" font-size="7.5">SHATTER ARENA</text>
                 </g>
                 <g class="svg-zone" data-svg-zone="afterglow" tabindex="0">
-                  <rect x="290" y="42" width="104" height="44" rx="4" fill="rgba(180,83,9,0.34)" stroke="#f59e0b" stroke-width="1.3" />
-                  <text x="342" y="61" text-anchor="middle" fill="#f8fafc" font-size="9.5" font-weight="600">03 AFTERGLOW</text>
-                  <text x="342" y="76" text-anchor="middle" fill="#fde68a" font-size="8">TWILIGHT THEATER</text>
+                  <rect x="248" y="16" width="96" height="42" rx="4" fill="rgba(180,83,9,0.34)" stroke="#f59e0b" stroke-width="1.3" />
+                  <text x="296" y="34" text-anchor="middle" fill="#f8fafc" font-size="9" font-weight="600">03 AFTERGLOW</text>
+                  <text x="296" y="48" text-anchor="middle" fill="#fde68a" font-size="7.5">TWILIGHT THEATER</text>
                 </g>
                 <g class="svg-zone" data-svg-zone="lightroom" tabindex="0">
-                  <rect x="356" y="108" width="110" height="44" rx="4" fill="rgba(194,65,12,0.34)" stroke="#fb923c" stroke-width="1.3" />
-                  <text x="411" y="127" text-anchor="middle" fill="#f8fafc" font-size="9.5" font-weight="600">04 LIGHT ROOM</text>
-                  <text x="411" y="142" text-anchor="middle" fill="#fed7aa" font-size="8">SDF RELIGHTING</text>
+                  <rect x="334" y="64" width="100" height="42" rx="4" fill="rgba(194,65,12,0.34)" stroke="#fb923c" stroke-width="1.3" />
+                  <text x="384" y="82" text-anchor="middle" fill="#f8fafc" font-size="9" font-weight="600">04 LIGHT ROOM</text>
+                  <text x="384" y="96" text-anchor="middle" fill="#fed7aa" font-size="7.5">SDF RELIGHTING</text>
+                </g>
+                <g class="svg-zone" data-svg-zone="chronicle" tabindex="0">
+                  <rect x="372" y="134" width="100" height="42" rx="4" fill="rgba(8,145,178,0.38)" stroke="#38e8ff" stroke-width="1.3" />
+                  <text x="422" y="152" text-anchor="middle" fill="#f8fafc" font-size="9" font-weight="600">05 CHRONICLE</text>
+                  <text x="422" y="166" text-anchor="middle" fill="#a5f3fc" font-size="7.5">360° · RAIL · DIVE</text>
                 </g>
                 <g class="svg-zone" data-svg-zone="hall" tabindex="0">
-                  <rect x="180" y="162" width="120" height="42" rx="4" fill="rgba(248,250,252,0.14)" stroke="#f8fafc" stroke-width="1.3" />
-                  <text x="240" y="180" text-anchor="middle" fill="#f8fafc" font-size="10" font-weight="700">MAIN HALL</text>
-                  <text x="240" y="194" text-anchor="middle" fill="#cbd5e1" font-size="8">WALKABLE ATRIUM</text>
+                  <rect x="180" y="178" width="120" height="42" rx="4" fill="rgba(248,250,252,0.14)" stroke="#f8fafc" stroke-width="1.3" />
+                  <text x="240" y="196" text-anchor="middle" fill="#f8fafc" font-size="10" font-weight="700">MAIN HALL</text>
+                  <text x="240" y="210" text-anchor="middle" fill="#cbd5e1" font-size="8">6-PORTAL ATRIUM</text>
                 </g>
               </svg>
 
               <div class="map-zone-list">
-                <button type="button" class="map-zone-btn" data-map-zone="hall">
+                <button type="button" class="map-zone-btn map-zone-btn--hall" data-map-zone="hall">
                   <span class="mzb-code">ATRIUM</span>
                   <span class="mzb-name">MAIN HALL</span>
-                  <span class="mzb-sub">1st-Person Museum Walk</span>
+                  <span class="mzb-sub">6-Portal 1st-Person Museum Walk</span>
                 </button>
                 ${PORTAL_ZONES.map(
                   (z) => `
@@ -285,7 +324,22 @@ export class PavilionHud {
     this.lightroomRightLabel = this.q("[data-role='lr-right-label']");
     this.lightroomToggleBtn = this.q<HTMLButtonElement>("[data-role='lr-toggle']");
     this.lightroomSplitMarker = this.q("[data-role='lr-split-marker']");
+    this.chronicleHud = this.q("[data-role='chronicle-hud']");
+    this.chronicleTelemetry = this.q("[data-role='chronicle-telemetry']");
+    this.chronicleWhisperDesktop = this.q("[data-role='chronicle-whisper-desktop']");
+    this.chronicleWhisperTouch = this.q("[data-role='chronicle-whisper-touch']");
     this.mapModal = this.q("[data-role='map-modal']");
+
+    for (const m of CHRONICLE_MODES) {
+      const btn = this.root.querySelector<HTMLButtonElement>(`[data-chronicle-mode="${m.mode}"]`);
+      if (btn) {
+        this.chronicleModeBtns.set(m.mode, btn);
+        btn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          this.cb.onSelectChronicleMode(m.mode);
+        });
+      }
+    }
 
     this.hallLink.addEventListener("click", (ev) => {
       ev.stopPropagation();
@@ -342,7 +396,7 @@ export class PavilionHud {
       this.cb.onToggleMap();
     });
 
-    const allZones: ZoneId[] = ["hall", "prism", "ocean", "surge", "afterglow", "lightroom"];
+    const allZones: ZoneId[] = ["hall", "prism", "ocean", "surge", "afterglow", "lightroom", "chronicle"];
     for (const zid of allZones) {
       const btn = this.root.querySelector<HTMLButtonElement>(`[data-map-zone="${zid}"]`);
       if (btn) {
@@ -464,6 +518,44 @@ export class PavilionHud {
       this.lightroomToggleBtn.innerHTML = snap.roomNightTarget
         ? '2550K NIGHT <span class="kbd-only">[L]</span>'
         : 'DAYLIGHT <span class="kbd-only">[L]</span>';
+    }
+
+    // ZONE 05: CHRONICLE frameless hairline 3-mode switcher & minimal telemetry
+    const inChronicle =
+      snap.activeZone === "chronicle" && snap.chronicleWeight > 0.65 && !snap.mapOpen;
+    this.chronicleHud.hidden = !inChronicle;
+    if (inChronicle) {
+      for (const [mode, btn] of this.chronicleModeBtns) {
+        const active = mode === snap.chronicleMode;
+        btn.dataset.active = active ? "true" : "false";
+        btn.setAttribute("aria-pressed", active ? "true" : "false");
+      }
+      if (snap.chronicleMode === 0) {
+        const isFocused = snap.chronicleFocusCol >= 0;
+        this.chronicleTelemetry.textContent = isFocused
+          ? `FOCUSED MONITOR · ${snap.chronicleEraLabel}`
+          : `360° MONITOR THEATER · ${snap.chronicleEraLabel}`;
+        this.chronicleWhisperDesktop.textContent = isFocused
+          ? "MONITOR LOCKED · CLICK AGAIN OR SPACE TO RELEASE · 1 / 2 / 3 SWITCH"
+          : "DRAG / ←→↑↓ LOOK 360° · CLICK MONITOR TO FOCUS · 1 / 2 / 3 SWITCH";
+        this.chronicleWhisperTouch.textContent = isFocused
+          ? "MONITOR LOCKED · TAP TO RELEASE"
+          : "DRAG 360° LOOK · TAP MONITOR TO FOCUS";
+      } else if (snap.chronicleMode === 1) {
+        const kmh = String(snap.chronicleCoasterKmh).padStart(3, "0");
+        const gVal = snap.chronicleCoasterG.toFixed(1);
+        this.chronicleTelemetry.textContent = `${kmh} KM/H · ${gVal} G · ${snap.chronicleEraLabel}`;
+        this.chronicleWhisperDesktop.textContent =
+          "HOLD CLICK / SPACE / ↑ BOOST · DRAG / ←→ LOOK · 1 / 2 / 3 SWITCH";
+        this.chronicleWhisperTouch.textContent = "HOLD SCREEN TO BOOST · DRAG TO LOOK";
+      } else {
+        const depth = String(Math.round(snap.chronicleDiveDepth)).padStart(3, "0");
+        const stateTag = snap.chronicleBoost > 0.35 ? "DIVE BOOST" : "HOVER";
+        this.chronicleTelemetry.textContent = `DEPTH ${depth}M · ${stateTag} · ${snap.chronicleEraLabel}`;
+        this.chronicleWhisperDesktop.textContent =
+          "DRAG / ←→ LOOK 360° · HOLD CLICK / SPACE TO DIVE · 1 / 2 / 3 SWITCH";
+        this.chronicleWhisperTouch.textContent = "DRAG 360° · HOLD TO VERTICAL DIVE";
+      }
     }
 
     // MAP / INFO Modal

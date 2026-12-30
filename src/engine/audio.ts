@@ -39,11 +39,33 @@ export class PavilionAudio {
 
   playPortalEnter(index: number): void {
     if (!this.enabled || !this.ctx) return;
-    const notes = [349.23, 392.0, 440.0, 523.25, 587.33];
+    const notes = [349.23, 392.0, 440.0, 523.25, 587.33, 659.25];
     const f = notes[index % notes.length];
     const now = this.ctx.currentTime;
     this.playToneAt(f, now, 0.24, "sine", 0.055);
     this.playToneAt(f * 1.5, now + 0.05, 0.28, "triangle", 0.03);
+  }
+
+  playChronicleSwitch(mode: number): void {
+    if (!this.enabled || !this.ctx) return;
+    const notes = [440.0, 554.37, 659.25];
+    const f = notes[mode % notes.length];
+    const now = this.ctx.currentTime;
+    this.playToneAt(f, now, 0.16, "sine", 0.042);
+    this.playToneAt(f * 1.25, now + 0.04, 0.18, "triangle", 0.025);
+  }
+
+  playMonitorFocus(focused: boolean): void {
+    if (!this.enabled || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    this.playSweep(focused ? 420 : 660, focused ? 740 : 380, now, 0.16, 0.038);
+  }
+
+  playArchWhoosh(): void {
+    if (!this.enabled || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    this.playSweep(520, 140, now, 0.22, 0.045);
+    this.playToneAt(880, now, 0.12, "sine", 0.025);
   }
 
   playReturnHall(): void {

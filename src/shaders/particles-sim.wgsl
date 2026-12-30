@@ -15,13 +15,14 @@ struct Particle {
 
 struct SimParams {
   time_dt_speed_aspect: vec4f,
-  zoneWeights0: vec4f, // x = hall, y = ocean, z = surge, w = afterglow
-  zoneWeights1: vec4f, // x = lightroom, y = shatter, z = overdrive, w = wPrism
-  prismParams: vec4f,  // x = wPrism, y = prismYaw, z = prismPitch, w = prismAlign
-  pointer: vec4f,      // xy = world pointer, zw = pointer velocity
-  pulse0: vec4f,       // xy = origin, z = ring radius, w = force
+  zoneWeights0: vec4f,    // x = hall, y = ocean, z = surge, w = afterglow
+  zoneWeights1: vec4f,    // x = lightroom, y = shatter, z = overdrive, w = wPrism
+  prismParams: vec4f,     // x = wPrism, y = prismYaw, z = prismPitch, w = prismAlign
+  chronicleParams: vec4f, // x = wChronicle, y = mode (0/1/2), z = boost (0..1), w = archFlash
+  pointer: vec4f,         // xy = world pointer, zw = pointer velocity
+  pulse0: vec4f,          // xy = origin, z = ring radius, w = force
   pulse1: vec4f,
-  target0: vec4f,      // xy = world pos, z = hp (0..1), w = hitFlash
+  target0: vec4f,         // xy = world pos, z = hp (0..1), w = hitFlash
   target1: vec4f,
   target2: vec4f,
   target3: vec4f,
@@ -117,6 +118,10 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
   let overdrive = u.zoneWeights1.z;
   let wPrism = u.prismParams.x;
   let prismAlign = u.prismParams.w;
+  let wChronicle = u.chronicleParams.x;
+  let chronicleMode = u.chronicleParams.y;
+  let chronicleBoost = u.chronicleParams.z;
+  let chronicleFlash = u.chronicleParams.w;
   let isShatter = smoothstep(0.01, 0.15, shatter) * (1.0 - smoothstep(0.88, 0.99, shatter));
 
   let ptrPos = u.pointer.xy;
@@ -264,6 +269,33 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
   if (wLightRoom > 0.01) {
     let orbit = vec2f(-pos.y, pos.x) * 0.22;
     vel = mix(vel, orbit, dt * 1.8 * wLightRoom);
+  }
+
+  // 7. ZONE 05 (CHRONICLE):
+  //   Mode 0 (360° Theater): delicate cyan/amber command-room holographic motes
+  //   Mode 1 (Rail Coaster): high-velocity radial warp streaks bursting outward from ahead!
+  //   Mode 2 (Cylinder Dive): spiraling upward rush streaks as camera plunges down the shaft!
+  if (wChronicle > 0.01) {
+    if (chronicleMode < 0.5) {
+      let drift = vec2f(cos(angleSeed) * 0.08, -0.14 - hueKind * 0.12);
+      vel = mix(vel, drift, dt * 2.2 * wChronicle);
+      z = mix(z, 0.72 + fract(seed * 9.1) * 1.55, dt * 1.4 * wChronicle);
+      energy = mix(energy, 0.36 + 0.18 * sin(time * 2.4 + seed * 15.0), dt * 2.4 * wChronicle);
+    } else if (chronicleMode < 1.5) {
+      let outDir = normalize(pos + vec2f(0.0001, -0.0001));
+      let rush = 1.65 + chronicleBoost * 3.10 + chronicleFlash * 2.40;
+      z -= rush * dt * wChronicle;
+      vel = mix(vel, outDir * (0.85 + chronicleBoost * 2.15 + chronicleFlash * 1.8), dt * 4.5 * wChronicle);
+      energy = mix(energy, 0.62 + chronicleBoost * 1.15 + chronicleFlash * 0.9, dt * 4.0 * wChronicle);
+    } else {
+      let rad = length(pos) + 0.001;
+      let outDir = pos / rad;
+      let swirl = vec2f(-outDir.y, outDir.x);
+      let diveSpeed = 0.55 + chronicleBoost * 3.40;
+      z -= diveSpeed * 0.85 * dt * wChronicle;
+      vel = mix(vel, vec2f(swirl.x * 0.45, 0.42 + diveSpeed * 0.85) + outDir * (chronicleBoost * 0.75), dt * 3.2 * wChronicle);
+      energy = mix(energy, 0.46 + chronicleBoost * 1.15, dt * 3.4 * wChronicle);
+    }
   }
 
   let p0Res = applyPulse(pos, vel, energy, u.pulse0, dt, wOcean);

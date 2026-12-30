@@ -8,6 +8,7 @@ import {
   storage,
   surface,
   target,
+  texture,
   type Compute,
   type Draw,
   type Effect,
@@ -16,6 +17,7 @@ import {
   type StorageBuffer,
   type Surface,
   type Target,
+  type Texture,
 } from "vgpu";
 import particlesSimShader from "../shaders/particles-sim.wgsl";
 import particlesRenderShader from "../shaders/particles-render.wgsl";
@@ -26,8 +28,10 @@ import zoneSurgeShader from "../shaders/zone-surge.wgsl";
 import zoneShatterShader from "../shaders/zone-shatter.wgsl";
 import zoneAfterglowShader from "../shaders/zone-afterglow.wgsl";
 import zoneLightroomShader from "../shaders/zone-lightroom.wgsl";
+import zoneChronicleShader from "../shaders/zone-chronicle.wgsl";
 import bloomBlurShader from "../shaders/bloom-blur.wgsl";
 import compositeShader from "../shaders/composite.wgsl";
+import { buildChronicleAtlas } from "./chronicle-atlas.ts";
 import type { ZoneId } from "../data/pavilion.ts";
 import type { PavilionSnapshot } from "../state/pavilion-store.ts";
 
@@ -41,7 +45,14 @@ type ZonePipelineKey = ZoneId | "shatter";
 interface WebGpuDeviceLike {
   readonly features: { has(feature: string): boolean };
   readonly limits: { readonly maxTextureDimension2D?: number };
-  readonly queue: unknown;
+  readonly queue: {
+    writeTexture(
+      destination: { readonly texture: unknown },
+      data: BufferSource,
+      dataLayout: { readonly bytesPerRow: number; readonly rowsPerImage?: number },
+      size: readonly [number, number]
+    ): void;
+  };
   readonly lost: Promise<{ readonly message?: string; readonly reason?: string }>;
   destroy(): void;
 }
@@ -63,6 +74,7 @@ const ZONE_SHADERS: Record<ZonePipelineKey, typeof zonePrismShader> = {
   shatter: zoneShatterShader,
   afterglow: zoneAfterglowShader,
   lightroom: zoneLightroomShader,
+  chronicle: zoneChronicleShader as unknown as typeof zonePrismShader,
 };
 
 function createInitialParticleData(count: number, aspect: number): Float32Array<ArrayBuffer> {
@@ -146,6 +158,7 @@ export class PavilionGpuEngine {
   private bloomA: Target;
   private bloomB: Target;
   private bloomDummy: Target;
+  private chronicleAtlasTex: Texture | null = null;
   private loopHandle: FrameLoopHandle | null = null;
   private particlesReady = false;
   private disposed = false;
@@ -244,6 +257,28 @@ export class PavilionGpuEngine {
     return [hw, hh];
   }
 
+  private ensureChronicleAtlas(): Texture {
+    if (this.chronicleAtlasTex) {
+      return this.chronicleAtlasTex;
+    }
+    const atlas = buildChronicleAtlas(this.isCompactTouch);
+    const tex = texture(this.gpu, {
+      kind: "2d",
+      size: [atlas.width, atlas.height],
+      format: "rgba8unorm",
+      usage: ["texture_binding", "copy_dst"],
+      label: "pavilion-chronicle-atlas",
+    });
+    this.rawDevice.queue.writeTexture(
+      { texture: tex.gpu },
+      atlas.rgba,
+      { bytesPerRow: atlas.width * 4, rowsPerImage: atlas.height },
+      [atlas.width, atlas.height]
+    );
+    this.chronicleAtlasTex = tex;
+    return tex;
+  }
+
   private getOrCreateZone(key: ZonePipelineKey): Effect {
     let fx = this.zoneEffects.get(key);
     if (!fx) {
@@ -284,9 +319,10 @@ export class PavilionGpuEngine {
   }
 
   private scheduleIdlePrecompiles(): void {
-    // Stagger background compilation of remaining 6 lightweight zone shaders one-by-one
-    // after 1st PRISM frame is safely painted, preventing mobile Metal memory spikes.
-    const queue: ZonePipelineKey[] = ["hall", "surge", "shatter", "ocean", "afterglow", "lightroom"];
+    // Stagger background compilation of remaining lightweight zone shaders one-by-one
+    // after 1st PRISM frame is safely painted. Chronicle's texture atlas stays strictly on-demand
+    // (0 extra startup VRAM / 0 startup time regression).
+    const queue: ZonePipelineKey[] = ["hall", "surge", "shatter", "ocean", "afterglow", "lightroom", "chronicle"];
     let idx = 0;
     const step = () => {
       if (this.disposed || idx >= queue.length) return;
@@ -478,6 +514,7 @@ export class PavilionGpuEngine {
     const [wHall, wOcean, wSurge, wAfterglow] = snap.zoneWeights0;
     const [wLightRoom, shatter] = snap.zoneWeights1;
     const wPrism = snap.prismWeight;
+    const wChronicle = snap.chronicleWeight;
     const isShatter = shatter > 0.06 && shatter < 0.99;
 
     // Skip Compute + Particle Draw completely in LIGHT ROOM (particles are invisible!)
@@ -486,6 +523,12 @@ export class PavilionGpuEngine {
     }
     if (wSurge > 0.05 || wOcean > 0.05 || isShatter) {
       return this.maxParticles;
+    }
+    if (wChronicle > 0.05) {
+      if (snap.chronicleMode === 0) {
+        return this.isCompactTouch ? 1536 : 3072;
+      }
+      return this.isCompactTouch ? 6144 : 16384;
     }
     if (wAfterglow > 0.05) {
       return this.isCompactTouch ? 3072 : 6144;
@@ -581,11 +624,18 @@ export class PavilionGpuEngine {
       const [wHall, wOcean, wSurge, wAfterglow] = snap.zoneWeights0;
       const [wLightRoom, shatter, hoverIdx, overdrive] = snap.zoneWeights1;
       const wPrism = snap.prismWeight;
+      const wChronicle = snap.chronicleWeight;
       const prismVec: [number, number, number, number] = [
         wPrism,
         snap.prismYaw,
         snap.prismPitch,
         snap.prismAlign,
+      ];
+      const chronicleVec: [number, number, number, number] = [
+        wChronicle,
+        snap.chronicleMode,
+        snap.chronicleBoost,
+        snap.chronicleArchFlash,
       ];
 
       // 1. Determine active zones & bind only their tiny standalone zone shaders
@@ -619,6 +669,7 @@ export class PavilionGpuEngine {
         if (wSurge > 0.002) weighted.push({ key: "surge", w: wSurge });
         if (wAfterglow > 0.002) weighted.push({ key: "afterglow", w: wAfterglow });
         if (wLightRoom > 0.002) weighted.push({ key: "lightroom", w: wLightRoom });
+        if (wChronicle > 0.002) weighted.push({ key: "chronicle", w: wChronicle });
 
         if (weighted.length === 0) {
           weighted.push({ key: snap.activeZone, w: 1.0 });
@@ -681,6 +732,34 @@ export class PavilionGpuEngine {
                 pulse1: [snap.pulses[1].x, snap.pulses[1].y, snap.pulses[1].radius, snap.pulses[1].force],
               },
             });
+          } else if (item.key === "chronicle") {
+            const atlasTex = this.ensureChronicleAtlas();
+            fx.set({
+              atlasTex,
+              samp: this.samp,
+              u: {
+                time_aspect_mode_alpha: [snap.time, aspect, snap.chronicleMode, alpha],
+                camYaw_pitch_fov_quality: [
+                  snap.chronicleYaw,
+                  snap.chroniclePitch,
+                  snap.chronicleFov,
+                  this.qualityScalar,
+                ],
+                focusCol_tier_blend_boost: [
+                  snap.chronicleFocusCol,
+                  snap.chronicleFocusTier,
+                  snap.chronicleFocusBlend,
+                  snap.chronicleBoost,
+                ],
+                coasterS_diveY_archFlash_unused: [
+                  snap.chronicleCoasterS,
+                  snap.chronicleDiveDepth,
+                  snap.chronicleArchFlash,
+                  snap.chronicleScrollAccum,
+                ],
+                pulse0: [snap.pulses[0].x, snap.pulses[0].y, snap.pulses[0].radius, snap.pulses[0].force],
+              },
+            });
           } else {
             fx.set({
               u: {
@@ -708,6 +787,7 @@ export class PavilionGpuEngine {
             zoneWeights0: [wHall, wOcean, wSurge, wAfterglow],
             zoneWeights1: [wLightRoom, shatter, overdrive, wPrism],
             prismParams: prismVec,
+            chronicleParams: chronicleVec,
             pointer: [ptrWorldX, ptrWorldY, ptrWorldVx, ptrWorldVy],
             pulse0: toWorldPulse(snap.pulses[0]),
             pulse1: toWorldPulse(snap.pulses[1]),
@@ -727,6 +807,7 @@ export class PavilionGpuEngine {
             zoneWeights0: [wHall, wOcean, wSurge, wAfterglow],
             zoneWeights1: [wLightRoom, shatter, overdrive, sizeBoost],
             prismParams: prismVec,
+            chronicleParams: chronicleVec,
             pointer: [ptrWorldX, ptrWorldY, ptrWorldVx, ptrWorldVy],
           },
         });
@@ -736,11 +817,11 @@ export class PavilionGpuEngine {
       const shardSuppress = shatter > 0.004 && shatter < 0.96 ? 1.0 - shatter * 0.40 : 0.0;
       const prismAlignedSuppress = wPrism * snap.prismAlign * 0.85;
       const brightSuppress = Math.max(snap.lightMode, shardSuppress, wLightRoom * 0.94, prismAlignedSuppress);
-      const bloomThreshold = 0.80 + brightSuppress * 0.78;
+      const bloomThreshold = 0.80 + brightSuppress * 0.78 + wChronicle * 0.14;
       const anamorphic =
-        (1.0 - brightSuppress) * (0.28 + wSurge * 0.28 + wOcean * 0.16 + wPrism * 0.22 + overdrive * 0.26);
+        (1.0 - brightSuppress) * (0.28 + wSurge * 0.28 + wOcean * 0.16 + wPrism * 0.22 + wChronicle * (0.18 + snap.chronicleBoost * 0.24) + overdrive * 0.26);
       const rawBloomAmt =
-        (0.42 * (1.0 - brightSuppress * 0.80) + wSurge * overdrive * 0.14 + wOcean * 0.08 + wPrism * (1.0 - snap.prismAlign) * 0.12) *
+        (0.42 * (1.0 - brightSuppress * 0.80) + wSurge * overdrive * 0.14 + wOcean * 0.08 + wChronicle * (0.04 + snap.chronicleBoost * 0.10) + wPrism * (1.0 - snap.prismAlign) * 0.12) *
         (1.0 - wLightRoom * 0.68);
       const runBloom = rawBloomAmt >= 0.018 && wLightRoom < 0.92;
       const bloomAmt = runBloom ? rawBloomAmt : 0.0;
@@ -765,11 +846,13 @@ export class PavilionGpuEngine {
         });
       }
 
-      // 4. Final Film Composite
+      // 4. Final Film Composite (keep crisp text in Chronicle Theater with minimal chroma!)
+      const chronicleChroma = wChronicle * (snap.chronicleMode === 0 ? 0.94 : 0.55 - snap.chronicleBoost * 0.35);
       const chromaScale =
         (1.0 - wLightRoom * 0.98) *
         (1.0 - wHall * 0.85) *
         (1.0 - wPrism * 0.98) *
+        (1.0 - Math.max(0, chronicleChroma)) *
         (shatter > 0.008 && shatter < 0.96 ? 0.45 : 0.88);
       const prismColorMode = wPrism * Math.min(1.0, Math.max(0.0, (snap.prismAlign - 0.35) / 0.65));
 
@@ -831,6 +914,10 @@ export class PavilionGpuEngine {
     this.idleTimers.length = 0;
     this.loopHandle?.stop();
     this.loopHandle = null;
+    if (this.chronicleAtlasTex) {
+      this.chronicleAtlasTex.destroy();
+      this.chronicleAtlasTex = null;
+    }
     this.gpu.dispose();
     try {
       this.rawDevice.destroy();

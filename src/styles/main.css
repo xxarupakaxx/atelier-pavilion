@@ -408,6 +408,107 @@ body {
   color: #fde68a;
 }
 
+/* ZONE 05: CHRONICLE Frameless Hairline Mode Switcher & Minimal Telemetry (ZERO capsules!) */
+.chronicle-hud {
+  position: fixed;
+  bottom: calc(20px + env(safe-area-inset-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  max-width: calc(100vw - 24px);
+  pointer-events: none;
+  text-shadow: 0 1px 10px rgba(2, 6, 16, 0.98), 0 0 22px rgba(2, 6, 16, 0.92);
+}
+
+.chronicle-telemetry {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  color: rgba(186, 246, 255, 0.96);
+  white-space: nowrap;
+}
+
+.chronicle-modes {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  pointer-events: auto;
+}
+
+.chronicle-mode-link {
+  appearance: none;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  padding: 5px 0;
+  margin: 0;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  color: rgba(241, 245, 249, 0.68);
+  cursor: pointer;
+  position: relative;
+  white-space: nowrap;
+  text-shadow: 0 1px 10px rgba(2, 6, 16, 0.98), 0 0 20px rgba(2, 6, 16, 0.92);
+  transition: color 160ms ease;
+}
+
+.chronicle-mode-link::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 1px;
+  height: 1.5px;
+  background: #38e8ff;
+  transform: scaleX(0);
+  transform-origin: center;
+  transition: transform 180ms ease;
+}
+
+.chronicle-mode-link:hover,
+.chronicle-mode-link:focus-visible {
+  color: #f8fafc;
+  outline: none;
+}
+
+.chronicle-mode-link[data-active="true"] {
+  color: #ffffff;
+}
+
+.chronicle-mode-link[data-active="true"]::after {
+  transform: scaleX(1);
+}
+
+.cm-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 9.5px;
+  color: rgba(56, 232, 255, 0.72);
+}
+
+.chronicle-mode-link[data-active="true"] .cm-code {
+  color: #38e8ff;
+}
+
+.chronicle-whisper {
+  font-size: 9.5px;
+  font-weight: 550;
+  letter-spacing: 0.16em;
+  color: rgba(241, 245, 249, 0.64);
+  text-align: center;
+  white-space: nowrap;
+}
+
 /* MAP / INFO Architectural Modal (only visible when explicitly toggled via MAP / [I]) */
 .map-modal {
   position: fixed;
@@ -552,6 +653,10 @@ body {
   text-align: left;
   cursor: pointer;
   transition: border-color 140ms ease, background 140ms ease;
+}
+
+.map-zone-btn--hall {
+  grid-column: 1 / -1;
 }
 
 .map-zone-btn:hover {
@@ -1101,6 +1206,42 @@ body {
     font-size: 9px;
     letter-spacing: 0.11em;
     white-space: nowrap;
+  }
+
+  .chronicle-hud {
+    bottom: calc(16px + env(safe-area-inset-bottom));
+    gap: 5px;
+    width: calc(100vw - 24px);
+  }
+
+  .chronicle-telemetry {
+    font-size: 9.5px;
+    letter-spacing: 0.11em;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .chronicle-modes {
+    gap: 8px;
+    max-width: 100%;
+  }
+
+  .chronicle-mode-link {
+    font-size: 9.5px;
+    letter-spacing: 0.08em;
+    padding: 8px 0;
+    gap: 4px;
+  }
+
+  .cm-code {
+    font-size: 8.5px;
+  }
+
+  .chronicle-whisper {
+    font-size: 8.5px;
+    letter-spacing: 0.10em;
+    white-space: normal;
   }
 
   .fallback-card {

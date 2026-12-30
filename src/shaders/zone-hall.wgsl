@@ -18,29 +18,32 @@ struct HallParams {
 
 @group(0) @binding(0) var<uniform> u: HallParams;
 
-const PORTAL_POS: array<vec3f, 5> = array<vec3f, 5>(
-  vec3f(-4.72, 1.65, -1.95),
-  vec3f(-2.42, 1.65, -3.38),
-  vec3f( 0.00, 1.65, -3.88),
-  vec3f( 2.42, 1.65, -3.38),
-  vec3f( 4.72, 1.65, -1.95)
+const PORTAL_POS: array<vec3f, 6> = array<vec3f, 6>(
+  vec3f(-4.95, 1.65, -2.02),
+  vec3f(-3.12, 1.65, -3.52),
+  vec3f(-1.08, 1.65, -4.25),
+  vec3f( 1.08, 1.65, -4.25),
+  vec3f( 3.12, 1.65, -3.52),
+  vec3f( 4.95, 1.65, -2.02)
 );
 
-// Precomputed (cos(yaw), sin(yaw)) for yaws: 0.46, 0.22, 0.00, -0.22, -0.46
-const PORTAL_CS: array<vec2f, 5> = array<vec2f, 5>(
-  vec2f(0.89605113,  0.44395087),
-  vec2f(0.97589745,  0.21822962),
-  vec2f(1.00000000,  0.00000000),
-  vec2f(0.97589745, -0.21822962),
-  vec2f(0.89605113, -0.44395087)
+// Precomputed (cos(yaw), sin(yaw)) for inward-facing rotunda yaws: -0.44, -0.26, -0.09, +0.09, +0.26, +0.44
+const PORTAL_CS: array<vec2f, 6> = array<vec2f, 6>(
+  vec2f(0.90475166, -0.42593947),
+  vec2f(0.96638998, -0.25708055),
+  vec2f(0.99595273, -0.08987855),
+  vec2f(0.99595273,  0.08987855),
+  vec2f(0.96638998,  0.25708055),
+  vec2f(0.90475166,  0.42593947)
 );
 
-const PORTAL_ACCENT: array<vec3f, 5> = array<vec3f, 5>(
+const PORTAL_ACCENT: array<vec3f, 6> = array<vec3f, 6>(
   vec3f(0.62, 0.94, 0.38), // 00 PRISM ARUPAKA
   vec3f(0.14, 0.84, 0.98), // 01 DIVE TO BLUE
   vec3f(0.24, 0.78, 1.00), // 02 32K SURGE
   vec3f(0.96, 0.62, 0.24), // 03 AFTERGLOW
-  vec3f(0.98, 0.56, 0.26)  // 04 LIGHT ROOM
+  vec3f(0.98, 0.56, 0.26), // 04 LIGHT ROOM
+  vec3f(0.18, 0.92, 1.00)  // 05 CHRONICLE
 );
 
 fn hall_rot2(a: f32) -> mat2x2f {
@@ -112,8 +115,16 @@ fn hall_glyph_mask(code: u32) -> u32 {
     case 22u: { return 0x0e8c631u; } // U
     case 23u: { return 0x0454631u; } // V
     case 24u: { return 0x11dd631u; } // W
+    case 25u: { return 0x0f83c3fu; } // 5
+    case 26u: { return 0x1e0843eu; } // C
+    case 27u: { return 0x11cd671u; } // N
     default:  { return 0x0000000u; } // space
   }
+}
+
+fn hall_digit_code(d: i32) -> u32 {
+  if (d == 5) { return 25u; }
+  return u32(d + 1);
 }
 
 fn portal_title_len(idx: i32) -> i32 {
@@ -121,7 +132,8 @@ fn portal_title_len(idx: i32) -> i32 {
   if (idx == 1) { return 12; }
   if (idx == 2) { return 9; }
   if (idx == 3) { return 9; }
-  return 10;
+  if (idx == 4) { return 10; }
+  return 9;
 }
 
 fn portal_title_char(idx: i32, pos: i32) -> u32 {
@@ -159,11 +171,20 @@ fn portal_title_char(idx: i32, pos: i32) -> u32 {
       default: { return 0u; }
     }
   }
+  if (idx == 4) {
+    switch (pos) {
+      case 0: { return 15u; } case 1: { return 13u; } case 2: { return 11u; }
+      case 3: { return 12u; } case 4: { return 21u; } case 5: { return 0u; }
+      case 6: { return 19u; } case 7: { return 17u; } case 8: { return 17u; }
+      case 9: { return 16u; } default: { return 0u; }
+    }
+  }
+  // 05 CHRONICLE
   switch (pos) {
-    case 0: { return 15u; } case 1: { return 13u; } case 2: { return 11u; }
-    case 3: { return 12u; } case 4: { return 21u; } case 5: { return 0u; }
-    case 6: { return 19u; } case 7: { return 17u; } case 8: { return 17u; }
-    case 9: { return 16u; } default: { return 0u; }
+    case 0: { return 26u; } case 1: { return 12u; } case 2: { return 19u; }
+    case 3: { return 17u; } case 4: { return 27u; } case 5: { return 13u; }
+    case 6: { return 26u; } case 7: { return 15u; } case 8: { return 9u; }
+    default: { return 0u; }
   }
 }
 
@@ -194,7 +215,7 @@ fn eval_lintel_engraving(idx: i32, lp: vec2f) -> vec2f {
     let relX = lp.x - codeOriginX;
     let cSlot = i32(floor(relX / codeStep));
     if (cSlot == 0 || cSlot == 1) {
-      let ch = select(u32(idx + 1), 1u, cSlot == 0);
+      let ch = select(hall_digit_code(idx), 1u, cSlot == 0);
       let gx = (relX - f32(cSlot) * codeStep) / codeCell;
       let gy = (codeTopY - lp.y) / codeCell;
       ink = max(ink, sample_glyph_aa(hall_glyph_mask(ch), gx, gy));
@@ -202,7 +223,7 @@ fn eval_lintel_engraving(idx: i32, lp: vec2f) -> vec2f {
   }
 
   let len = portal_title_len(idx);
-  let titleH = select(0.128, 0.114, len >= 12);
+  let titleH = select(0.122, 0.106, len >= 12);
   let titleCell = titleH / 5.0;
   let titleStep = titleCell * 5.80;
   let totalW = f32(len) * titleStep - titleCell * 0.80;
@@ -237,7 +258,7 @@ fn eval_floor_numeral(idx: i32, fLocal: vec2f) -> f32 {
   }
   let slot = i32(floor(relX / stepX));
   if (slot == 0 || slot == 1) {
-    let ch = select(u32(idx + 1), 1u, slot == 0);
+    let ch = select(hall_digit_code(idx), 1u, slot == 0);
     let gx = (relX - f32(slot) * stepX) / cell;
     let gy = relZ / cell;
     return sample_glyph_aa(hall_glyph_mask(ch), gx, gy);
@@ -340,7 +361,7 @@ fn eval_portal_preview(idx: i32, luv: vec2f, time: f32, hovered: f32) -> vec3f {
       col = mix(vec3f(0.42, 0.20, 0.20), vec3f(0.04, 0.06, 0.14), pow(wd, 0.6));
       col += vec3f(1.25, 0.74, 0.32) * path * (0.65 + 0.35 * sin(wd * 65.0 - time * 4.0));
     }
-  } else {
+  } else if (idx == 4) {
     let isBefore = uv2.x < 0.46;
     col = select(
       mix(vec3f(0.14, 0.09, 0.06), vec3f(0.52, 0.28, 0.14), smoothstep(0.0, 0.9, uv2.y)),
@@ -354,6 +375,45 @@ fn eval_portal_preview(idx: i32, luv: vec2f, time: f32, hovered: f32) -> vec3f {
     col = mix(col, sofaCol, sofaMask);
     let split = smoothstep(0.014, 0.003, abs(uv2.x - 0.46));
     col = mix(col, vec3f(1.05, 1.02, 0.96), split * 0.9);
+  } else {
+    // 05 CHRONICLE live preview: 360° curved holographic monitors + dual glowing coaster rails
+    col = mix(vec3f(0.010, 0.018, 0.036), vec3f(0.004, 0.008, 0.018), clamp(length(luv), 0.0, 1.0));
+
+    // Curved theater monitor walls (3 stacked curved bands wrapping inward)
+    let curveY = luv.y + luv.x * luv.x * 0.18;
+    let colIdx = floor((luv.x + 1.0) * 2.5);
+    let colLocalX = fract((luv.x + 1.0) * 2.5);
+    let tierLocalY = fract((curveY + 0.9) * 1.65);
+    let bezel = smoothstep(0.07, 0.12, colLocalX) * smoothstep(0.93, 0.88, colLocalX)
+      * smoothstep(0.08, 0.15, tierLocalY) * smoothstep(0.92, 0.85, tierLocalY);
+    let inMonitorBand = smoothstep(-0.22, -0.08, luv.y) * smoothstep(0.92, 0.78, luv.y);
+
+    // Top-to-bottom cascading data bars inside each curved screen
+    let flowY = fract(curveY * 5.0 - time * (0.45 + fract(colIdx * 0.37) * 0.35));
+    let dataLine = smoothstep(0.18, 0.32, flowY) * smoothstep(0.72, 0.56, flowY)
+      * (0.55 + 0.45 * sin(colLocalX * 18.0 + colIdx * 2.1));
+    let scan = 0.82 + 0.18 * sin(luv.y * 120.0);
+    let monTint = mix(vec3f(0.08, 0.84, 1.05), vec3f(1.00, 0.66, 0.22), step(2.5, colIdx) * 0.45);
+    col += monTint * bezel * inMonitorBand * (0.24 + dataLine * 0.72) * scan;
+
+    // Glowing twin coaster rails sweeping from bottom foreground into a central luminous arch
+    if (luv.y < 0.28) {
+      let depth = clamp((0.28 - luv.y) / 1.28, 0.02, 1.0);
+      let curveShift = sin(depth * 3.2 - time * 1.8) * 0.12 * (1.0 - depth);
+      let railSep = 0.06 + depth * 0.44;
+      let dRailL = abs((luv.x - curveShift) + railSep);
+      let dRailR = abs((luv.x - curveShift) - railSep);
+      let railGlow = exp(-dRailL * dRailL * (240.0 / (0.25 + depth))) + exp(-dRailR * dRailR * (240.0 / (0.25 + depth)));
+      let tiePhase = fract(1.4 / (depth + 0.08) - time * 2.6);
+      let tieMask = smoothstep(0.16, 0.02, abs(tiePhase - 0.5)) * step(abs(luv.x - curveShift), railSep * 1.05);
+      col += vec3f(0.18, 0.92, 1.15) * railGlow * (0.68 + hovered * 0.4)
+        + vec3f(1.00, 0.72, 0.28) * tieMask * 0.42 * depth;
+    }
+
+    // Distant glowing milestone arch ring in the center
+    let archP = vec2f(luv.x, (luv.y - 0.16) * 1.25);
+    let archRing = exp(-pow((length(archP) - 0.28) * 16.0, 2.0));
+    col += vec3f(0.32, 0.94, 1.18) * archRing * 0.78;
   }
 
   let edgeVig = smoothstep(1.06, 0.72, max(abs(luv.x), abs(luv.y)));
@@ -406,41 +466,41 @@ fn map_hall(p: vec3f, portalMask: u32) -> vec2f {
   let dArch = min(min(min(dWall, dCeil), min(dRibsClipped, dBaseboard)), dCols);
   var res = vec2f(dArch, 1.0);
 
-  // Skip all 5 portal monoliths if ray has no portal hits or point is above/far behind colonnade
+  // Skip all 6 portal monoliths if ray has no portal hits or point is above/far behind colonnade
   if (portalMask != 0u && p.y < 4.2 && p.z < 0.8) {
-    for (var i = 0; i < 5; i = i + 1) {
+    for (var i = 0; i < 6; i = i + 1) {
       if ((portalMask & (1u << u32(i))) == 0u) {
         continue;
       }
       let pc = PORTAL_POS[i];
       let dp = p - pc;
-      let dBound = length(dp) - 2.02;
+      let dBound = length(dp) - 2.00;
       if (dBound >= res.x) {
         continue;
       }
 
       let lp = hall_rot_y_cs(dp, PORTAL_CS[i]);
 
-      let outerBox = hall_sd_round_box(lp, vec3f(0.96, 1.66, 0.26), 0.045);
-      let recess = hall_sd_box(lp - vec3f(0.0, -0.26, 0.14), vec3f(0.70, 1.24, 0.22));
+      let outerBox = hall_sd_round_box(lp, vec3f(0.88, 1.66, 0.25), 0.042);
+      let recess = hall_sd_box(lp - vec3f(0.0, -0.26, 0.14), vec3f(0.66, 1.24, 0.22));
       let monolith = max(outerBox, -recess);
       if (monolith < res.x) {
         res = vec2f(monolith, 20.0 + f32(i));
       }
 
-      let frameOuter = hall_sd_box(lp - vec3f(0.0, -0.26, 0.06), vec3f(0.735, 1.275, 0.12));
-      let frameInner = hall_sd_box(lp - vec3f(0.0, -0.26, 0.10), vec3f(0.68, 1.22, 0.20));
+      let frameOuter = hall_sd_box(lp - vec3f(0.0, -0.26, 0.06), vec3f(0.695, 1.275, 0.12));
+      let frameInner = hall_sd_box(lp - vec3f(0.0, -0.26, 0.10), vec3f(0.64, 1.22, 0.20));
       let frameD = max(frameOuter, -frameInner);
       if (frameD < res.x) {
         res = vec2f(frameD, 2.0);
       }
 
-      let screenD = hall_sd_box(lp - vec3f(0.0, -0.26, -0.02), vec3f(0.68, 1.22, 0.03));
+      let screenD = hall_sd_box(lp - vec3f(0.0, -0.26, -0.02), vec3f(0.64, 1.22, 0.03));
       if (screenD < res.x) {
         res = vec2f(screenD, 10.0 + f32(i));
       }
 
-      let stepD = hall_sd_round_box(lp - vec3f(0.0, -1.61, 0.26), vec3f(0.98, 0.045, 0.22), 0.015);
+      let stepD = hall_sd_round_box(lp - vec3f(0.0, -1.61, 0.25), vec3f(0.90, 0.045, 0.21), 0.015);
       if (stepD < res.x) {
         res = vec2f(stepD, 3.0);
       }
@@ -481,8 +541,8 @@ fn calc_hall_ao(p: vec3f, n: vec3f, portalMask: u32, taps: i32) -> f32 {
 
 fn compute_portal_mask(ro: vec3f, rd: vec3f) -> u32 {
   var mask = 0u;
-  for (var i = 0; i < 5; i = i + 1) {
-    if (hall_ray_hits_sphere(ro, rd, PORTAL_POS[i], 2.15)) {
+  for (var i = 0; i < 6; i = i + 1) {
+    if (hall_ray_hits_sphere(ro, rd, PORTAL_POS[i], 2.12)) {
       mask = mask | (1u << u32(i));
     }
   }
@@ -526,11 +586,11 @@ fn trace_hall_ray(
     return vec4f(skyGrad, maxT);
   }
 
-  // Live Portal Screen hit (matId 10..14)
-  if (hitMat >= 9.5 && hitMat < 15.5) {
+  // Live Portal Screen hit (matId 10..15)
+  if (hitMat >= 9.5 && hitMat < 16.5) {
     let idx = i32(hitMat - 10.0 + 0.5);
     let lp = hall_rot_y_cs(hitPos - PORTAL_POS[idx], PORTAL_CS[idx]);
-    let luv = vec2f(lp.x / 0.68, (lp.y + 0.26) / 1.22);
+    let luv = vec2f(lp.x / 0.64, (lp.y + 0.26) / 1.22);
     let isHovered = select(0.0, 1.0, idx == hoverIdx);
     let preview = eval_portal_preview(idx, luv, time, isHovered);
     return vec4f(preview, t);
@@ -546,7 +606,7 @@ fn trace_hall_ray(
     let baseFrame = vec3f(0.030, 0.036, 0.048);
     let spec = pow(max(dot(reflect(rd, n), sunDir), 0.0), 28.0) * 0.18;
     var frameCol = baseFrame * (0.68 + 0.62 * ndotl) * ao + vec3f(0.24, 0.28, 0.34) * spec;
-    if (hoverIdx >= 0 && hoverIdx < 5) {
+    if (hoverIdx >= 0 && hoverIdx < 6) {
       if (length(hitPos - PORTAL_POS[hoverIdx]) < 1.85) {
         frameCol += PORTAL_ACCENT[hoverIdx] * 0.38;
       }
@@ -576,7 +636,7 @@ fn trace_hall_ray(
     let lp = hall_rot_y_cs(hitPos - PORTAL_POS[idx], PORTAL_CS[idx]);
     let isHovered = select(0.0, 1.0, idx == hoverIdx);
 
-    if (lp.z > 0.20 && lp.y > 0.96 && lp.y < 1.62 && abs(lp.x) < 0.92) {
+    if (lp.z > 0.19 && lp.y > 0.96 && lp.y < 1.62 && abs(lp.x) < 0.85) {
       let engrave = eval_lintel_engraving(idx, lp.xy);
       if (!isRefl) {
         let engraveSh = eval_lintel_engraving(idx, lp.xy + vec2f(-0.006, 0.006)).x;
@@ -606,10 +666,10 @@ fn trace_hall_ray(
   var col = albedo * (skyFill * 0.60 + sunKey) * ao + causticLift + emissiveTrim;
 
   if (hitPos.z < 0.5) {
-    for (var i = 0; i < 5; i = i + 1) {
+    for (var i = 0; i < 6; i = i + 1) {
       let dP = length(hitPos - PORTAL_POS[i]);
       if (dP < 4.5) {
-        col += PORTAL_ACCENT[i] * exp(-dP * 1.22) * 0.11;
+        col += PORTAL_ACCENT[i] * exp(-dP * 1.22) * 0.10;
       }
     }
   }
@@ -678,7 +738,7 @@ fn fs_main(@location(0) uv: vec2f) -> @location(0) vec4f {
 
     var floorGlow = vec3f(0.0);
     if (fp.z < 0.8) {
-      for (var i = 0; i < 5; i = i + 1) {
+      for (var i = 0; i < 6; i = i + 1) {
         let pc = PORTAL_POS[i];
         let lp3 = hall_rot_y_cs(vec3f(fp.x - pc.x, 0.0, fp.z - pc.z), PORTAL_CS[i]);
         let isHov = select(0.0, 1.0, i == hoverIdx);
@@ -705,7 +765,7 @@ fn fs_main(@location(0) uv: vec2f) -> @location(0) vec4f {
     let wallAo = mix(0.62, 1.0, smoothstep(0.0, 0.85, wallDist));
     var pierAo = 1.0;
     if (fp.z < 0.2) {
-      let pierD = map_hall(fp + vec3f(0.0, 0.18, 0.0), 31u).x;
+      let pierD = map_hall(fp + vec3f(0.0, 0.18, 0.0), 63u).x;
       pierAo = mix(0.50, 1.0, smoothstep(0.0, 0.65, pierD));
     }
     let floorAo = wallAo * pierAo;

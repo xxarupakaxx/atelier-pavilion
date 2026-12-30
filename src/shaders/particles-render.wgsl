@@ -10,9 +10,10 @@ struct Particle {
 
 struct ParticleRenderParams {
   time_aspect_fov_speed: vec4f,
-  zoneWeights0: vec4f, // x = hall, y = ocean, z = surge, w = afterglow
-  zoneWeights1: vec4f, // x = lightroom, y = shatter, z = overdrive, w = sizeBoost (1.0 desktop, ~1.25 mobile)
-  prismParams: vec4f,  // x = wPrism, y = prismYaw, z = prismPitch, w = prismAlign
+  zoneWeights0: vec4f,    // x = hall, y = ocean, z = surge, w = afterglow
+  zoneWeights1: vec4f,    // x = lightroom, y = shatter, z = overdrive, w = sizeBoost (1.0 desktop, ~1.25 mobile)
+  prismParams: vec4f,     // x = wPrism, y = prismYaw, z = prismPitch, w = prismAlign
+  chronicleParams: vec4f, // x = wChronicle, y = mode (0/1/2), z = boost (0..1), w = archFlash
   pointer: vec4f,
 }
 
@@ -49,8 +50,12 @@ fn vs_main(
   let sizeBoost = max(1.0, u.zoneWeights1.w);
   let wPrism = u.prismParams.x;
   let prismAlign = u.prismParams.w;
+  let wChronicle = u.chronicleParams.x;
+  let chronicleMode = u.chronicleParams.y;
+  let chronicleBoost = u.chronicleParams.z;
   let isShatter = smoothstep(0.06, 0.25, shatter) * (1.0 - smoothstep(0.90, 0.99, shatter));
 
+  let chronicleAlpha = select(0.14, 0.34 + chronicleBoost * 0.22, chronicleMode > 0.5);
   let actAlpha = (
     wPrism * mix(0.24, 0.10, prismAlign)
     + wHall * 0.08
@@ -58,6 +63,7 @@ fn vs_main(
     + isShatter * 0.24
     + wSurge * 0.40
     + wAfterglow * 0.14
+    + wChronicle * chronicleAlpha
   ) * (1.0 - wLightRoom * 0.99);
 
   if (actAlpha < 0.004) {
@@ -92,8 +98,8 @@ fn vs_main(
   let isBubble = wOcean > 0.45 && hueKind >= 0.48 && hueKind < 0.74;
   let isShoal = wOcean > 0.45 && hueKind >= 0.74;
 
-  let radialWarp = worldPos * (forwardSpeed * isShatter * 1.1);
-  let streakVec = vel * (0.14 + wSurge * 0.22 + select(0.0, 0.24, isShoal)) + radialWarp * 0.22;
+  let radialWarp = worldPos * (forwardSpeed * isShatter * 1.1 + wChronicle * select(0.0, 0.65 + chronicleBoost * 1.45, chronicleMode > 0.5 && chronicleMode < 1.5));
+  let streakVec = vel * (0.14 + wSurge * 0.22 + wChronicle * (0.14 + chronicleBoost * 0.34) + select(0.0, 0.24, isShoal)) + radialWarp * 0.22;
   let streakLen = length(streakVec);
   let dir = select(vec2f(1.0, 0.0), streakVec / max(streakLen, 0.0001), streakLen > 0.001);
   let perp = vec2f(-dir.y, dir.x);
@@ -144,13 +150,19 @@ fn vs_main(
 
   let emberCol = mix(vec3f(1.0, 0.68, 0.30), vec3f(0.98, 0.44, 0.34), hueKind);
   let hallCol = vec3f(0.96, 0.92, 0.82);
+  let chronicleCol = mix(
+    mix(vec3f(0.12, 0.88, 1.05), vec3f(0.18, 0.95, 0.78), smoothstep(0.2, 0.7, hueKind)),
+    vec3f(1.00, 0.68, 0.22),
+    smoothstep(0.75, 0.96, hueKind)
+  );
 
   var col = prismCol * wPrism
     + surgeCol * (wSurge + isShatter)
     + oceanCol * wOcean
     + emberCol * wAfterglow
-    + hallCol * wHall;
-  let wTotal = max(0.001, wPrism + wSurge + isShatter + wOcean + wAfterglow + wHall);
+    + hallCol * wHall
+    + chronicleCol * wChronicle;
+  let wTotal = max(0.001, wPrism + wSurge + isShatter + wOcean + wAfterglow + wHall + wChronicle);
   col = col / wTotal;
 
   let depthFade = smoothstep(2.65, 1.20, z) * smoothstep(0.14, 0.32, z);

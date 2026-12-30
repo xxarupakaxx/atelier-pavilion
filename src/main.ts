@@ -1,5 +1,5 @@
 import "./styles/main.css";
-import { CREATOR_INFO, type ExhibitId } from "./data/pavilion.ts";
+import { CREATOR_INFO, type ChronicleMode, type ExhibitId } from "./data/pavilion.ts";
 import { PavilionAudio } from "./engine/audio.ts";
 import { PavilionGpuEngine, type PavilionGpuMetrics } from "./engine/pavilion-gpu.ts";
 import { PavilionStore, type PavilionSnapshot } from "./state/pavilion-store.ts";
@@ -16,6 +16,11 @@ declare global {
       toggleRoomLight: () => void;
       setDebugShatter: (amount: number | null) => void;
       setPrismAngle: (yaw: number, pitch: number) => void;
+      setChronicleMode: (mode: ChronicleMode) => void;
+      setChronicleFocus: (col: number, tier?: number) => void;
+      setChronicleView: (yaw: number, pitch: number) => void;
+      setChronicleBoost: (active: boolean) => void;
+      setChronicleProgress: (coasterS?: number, diveDepth?: number) => void;
     };
   }
 }
@@ -156,6 +161,7 @@ async function bootstrap(): Promise<void> {
     onToggleMap: () => store.toggleMap(),
     onToggleSound: () => store.toggleSound(),
     onToggleRoomLight: () => store.toggleRoomLight(),
+    onSelectChronicleMode: (mode) => store.setChronicleMode(mode),
     onTouchMove: (dir, active) =>
       store.setKey(dir === "forward" ? "TouchForward" : "TouchBackward", active),
   });
@@ -174,6 +180,11 @@ async function bootstrap(): Promise<void> {
       store.setDebugShatter(amount);
     },
     setPrismAngle: (yaw, pitch) => store.setPrismAngle(yaw, pitch),
+    setChronicleMode: (mode) => store.setChronicleMode(mode),
+    setChronicleFocus: (col, tier) => store.setChronicleFocus(col, tier),
+    setChronicleView: (yaw, pitch) => store.setChronicleView(yaw, pitch),
+    setChronicleBoost: (active) => store.setChronicleBoost(active),
+    setChronicleProgress: (coasterS, diveDepth) => store.setChronicleProgress(coasterS, diveDepth),
   };
 
   let engine: PavilionGpuEngine;
@@ -262,6 +273,20 @@ async function bootstrap(): Promise<void> {
     if (ev.code === "KeyL" && latestSnap?.activeZone === "lightroom") {
       store.toggleRoomLight();
       return;
+    }
+    if (latestSnap?.activeZone === "chronicle" && !latestSnap.mapOpen) {
+      if (ev.code === "Digit1" || ev.code === "Numpad1") {
+        store.setChronicleMode(0);
+        return;
+      }
+      if (ev.code === "Digit2" || ev.code === "Numpad2") {
+        store.setChronicleMode(1);
+        return;
+      }
+      if (ev.code === "Digit3" || ev.code === "Numpad3") {
+        store.setChronicleMode(2);
+        return;
+      }
     }
     if (ev.code === "Space") {
       store.triggerSpaceAction();

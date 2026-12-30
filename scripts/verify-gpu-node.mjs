@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { deflateSync } from "node:zlib";
-import { init, compute, draw, effect, frame, sampler, storage, target } from "vgpu/node";
+import { init, compute, draw, effect, frame, sampler, storage, target, texture } from "vgpu/node";
 import { resolveShader } from "@vgpu/wgsl/runtime";
 import { prepareShader } from "@vgpu/wgsl/prepare";
 
@@ -258,7 +258,101 @@ const SCENES = [
     targets: EMPTY_TARGETS,
     activeParticles: 0,
   },
+  {
+    name: "v3-07-chronicle-theater",
+    zone: "chronicle",
+    camPos: [0.0, 1.62, 0.0],
+    camYaw: 0.14,
+    camPitch: 0.04,
+    zoneWeights0: [0, 0, 0, 0],
+    zoneWeights1: [0, 0, -1, 0],
+    prismParams: [0, 0, 0, 0],
+    chronicleParams: [1, 0, 0.0, 0.0],
+    chronicleFocus: [-1, 1, 0.0, 0.0],
+    chronicleState: [15.5, 4.5, 0.0, 2.4],
+    lightMode: 0.0,
+    shatter: 0.0,
+    overdrive: 0.0,
+    speed: 0.22,
+    fov: 1.08,
+    roomMood: 1.0,
+    splitX: 0.44,
+    pulse0: [0.5, 0.5, 0, 0],
+    targets: EMPTY_TARGETS,
+    activeParticles: 3072,
+  },
+  {
+    name: "v3-08-chronicle-coaster",
+    zone: "chronicle",
+    camPos: [0.0, 1.62, 0.0],
+    camYaw: 0.0,
+    camPitch: 0.0,
+    zoneWeights0: [0, 0, 0, 0],
+    zoneWeights1: [0, 0, -1, 0],
+    prismParams: [0, 0, 0, 0],
+    chronicleParams: [1, 1, 0.85, 0.45],
+    chronicleFocus: [-1, 1, 0.0, 0.85],
+    chronicleState: [17.0, 4.5, 0.45, 2.4],
+    lightMode: 0.0,
+    shatter: 0.0,
+    overdrive: 0.0,
+    speed: 1.85,
+    fov: 1.24,
+    roomMood: 1.0,
+    splitX: 0.44,
+    pulse0: [0.5, 0.5, 0, 0],
+    targets: EMPTY_TARGETS,
+    activeParticles: 16384,
+  },
+  {
+    name: "v3-09-chronicle-dive",
+    zone: "chronicle",
+    camPos: [0.0, 1.62, 0.0],
+    camYaw: 0.22,
+    camPitch: -0.10,
+    zoneWeights0: [0, 0, 0, 0],
+    zoneWeights1: [0, 0, -1, 0],
+    prismParams: [0, 0, 0, 0],
+    chronicleParams: [1, 2, 0.80, 0.25],
+    chronicleFocus: [-1, 1, 0.0, 0.80],
+    chronicleState: [17.0, 12.0, 0.25, 2.4],
+    lightMode: 0.0,
+    shatter: 0.0,
+    overdrive: 0.0,
+    speed: 1.55,
+    fov: 1.26,
+    roomMood: 1.0,
+    splitX: 0.44,
+    pulse0: [0.5, 0.5, 0, 0],
+    targets: EMPTY_TARGETS,
+    activeParticles: 16384,
+  },
 ];
+
+function buildProceduralAtlasRgba(size) {
+  const buf = new Uint8Array(size * size * 4);
+  for (let y = 0; y < size; y += 1) {
+    const v = y / size;
+    for (let x = 0; x < size; x += 1) {
+      const u = x / size;
+      const idx = (y * size + x) * 4;
+      const col = Math.floor(u * 4);
+      const isBanner = v >= 0.75;
+      const stripe = Math.sin(y * 0.22 + col * 1.4) * 0.5 + 0.5;
+      const grid = (x % 32 < 2 || y % 32 < 2) ? 1 : 0;
+      const textBand = (!isBanner && ((y % 96) > 18 && (y % 96) < 42) && ((x % 128) > 14 && (x % 128) < 112)) ? 1 : 0;
+      const bannerBar = (isBanner && ((y % 85) > 22 && (y % 85) < 58) && ((x % 256) > 24 && (x % 256) < 232)) ? 1 : 0;
+      const accentR = col === 2 ? 245 : col === 3 ? 45 : 34;
+      const accentG = col === 2 ? 158 : col === 3 ? 212 : 211;
+      const accentB = col === 2 ? 11 : col === 3 ? 191 : 238;
+      buf[idx + 0] = Math.min(255, Math.round(6 + grid * 18 + textBand * accentR * 0.85 + bannerBar * 240));
+      buf[idx + 1] = Math.min(255, Math.round(12 + grid * 38 + textBand * accentG * 0.85 + bannerBar * 245 + stripe * 28));
+      buf[idx + 2] = Math.min(255, Math.round(24 + grid * 54 + textBand * accentB * 0.90 + bannerBar * 255 + stripe * 42));
+      buf[idx + 3] = 255;
+    }
+  }
+  return buf;
+}
 
 async function main() {
   const width = 512;
@@ -273,6 +367,7 @@ async function main() {
     oceanSrc,
     surgeSrc,
     lightroomSrc,
+    chronicleSrc,
     bloomSrc,
     compSrc,
   ] = await Promise.all([
@@ -283,6 +378,7 @@ async function main() {
     loadPrepared("src/shaders/zone-ocean.wgsl"),
     loadPrepared("src/shaders/zone-surge.wgsl"),
     loadPrepared("src/shaders/zone-lightroom.wgsl"),
+    loadPrepared("src/shaders/zone-chronicle.wgsl"),
     loadPrepared("src/shaders/bloom-blur.wgsl"),
     loadPrepared("src/shaders/composite.wgsl"),
   ]);
@@ -307,6 +403,20 @@ async function main() {
     const bloomB = target(gpu, { size: [bw, bh], format: "rgba16float" });
     const bloomDummy = target(gpu, { size: [2, 2], format: "rgba16float" });
     const outTarget = target(gpu, { size: [width, height], format: "rgba8unorm" });
+    const atlasSize = 512;
+    const atlasTex = texture(gpu, {
+      kind: "2d",
+      size: [atlasSize, atlasSize],
+      format: "rgba8unorm",
+      usage: ["texture_binding", "copy_dst"],
+      label: "node-chronicle-atlas",
+    });
+    gpu.gpu.queue.writeTexture(
+      { texture: atlasTex.gpu },
+      buildProceduralAtlasRgba(atlasSize),
+      { bytesPerRow: atlasSize * 4, rowsPerImage: atlasSize },
+      [atlasSize, atlasSize]
+    );
 
     const simCompute = compute(gpu, simSrc, { label: "node-sim-32k" });
     const zoneFx = {
@@ -315,6 +425,7 @@ async function main() {
       ocean: effect(gpu, oceanSrc, { blend: "alpha", label: "node-zone-ocean" }),
       surge: effect(gpu, surgeSrc, { blend: "alpha", label: "node-zone-surge" }),
       lightroom: effect(gpu, lightroomSrc, { blend: "alpha", label: "node-zone-lightroom" }),
+      chronicle: effect(gpu, chronicleSrc, { blend: "alpha", label: "node-zone-chronicle" }),
     };
     const particleDraw = draw(gpu, {
       shader: renderSrc,
@@ -339,6 +450,7 @@ async function main() {
           zoneWeights0: [0, 1, 0, 0],
           zoneWeights1: [0, 0, 0.6, 0],
           prismParams: [0, 0, 0, 0],
+          chronicleParams: [0, 0, 0, 0],
           pointer: [0.25, 0.12, 0.6, -0.3],
           pulse0: [0.0, 0.0, 0.25 + step * 0.04, 1.25],
           pulse1: [0, 0, 0, 0],
@@ -404,6 +516,7 @@ async function main() {
       const [wHall, wOcean, wSurge, wAfterglow] = c.zoneWeights0;
       const [wLightRoom, shatter, hoverIdx, overdrive] = c.zoneWeights1;
       const [wPrism, prismYaw, prismPitch, prismAlign] = c.prismParams;
+      const chronicleParams = c.chronicleParams ?? [0, 0, 0, 0];
       const worldTargets = c.targets.map(([x, y, hp, flash]) =>
         hp > 0 ? [(x - 0.5) * 2 * aspect, (0.5 - y) * 2, hp, flash] : [0, 0, 0, 0]
       );
@@ -450,6 +563,18 @@ async function main() {
             target5: c.targets[5],
           },
         });
+      } else if (c.zone === "chronicle") {
+        activeFx.set({
+          atlasTex,
+          samp,
+          u: {
+            time_aspect_mode_alpha: [time, aspect, chronicleParams[1], 1.0],
+            camYaw_pitch_fov_quality: [c.camYaw, c.camPitch, c.fov, 1.0],
+            focusCol_tier_blend_boost: c.chronicleFocus ?? [-1, 1, 0, 0],
+            coasterS_diveY_archFlash_unused: c.chronicleState ?? [15.5, 4.5, 0, time],
+            pulse0: c.pulse0,
+          },
+        });
       } else {
         activeFx.set({
           u: {
@@ -467,6 +592,7 @@ async function main() {
             zoneWeights0: [wHall, wOcean, wSurge, wAfterglow],
             zoneWeights1: [wLightRoom, shatter, overdrive, wPrism],
             prismParams: c.prismParams,
+            chronicleParams,
             pointer: [0.18, -0.06, 0.35, 0.1],
             pulse0: [
               (c.pulse0[0] - 0.5) * 2 * aspect,
@@ -490,6 +616,7 @@ async function main() {
             zoneWeights0: [wHall, wOcean, wSurge, wAfterglow],
             zoneWeights1: [wLightRoom, shatter, overdrive, 1.0],
             prismParams: c.prismParams,
+            chronicleParams,
             pointer: [0.18, -0.06, 0.35, 0.1],
           },
         });
@@ -563,7 +690,32 @@ async function main() {
 
       const pixels = await outTarget.color.read({ mipLevel: 0, region: "all" });
       const stats = pixelStats(pixels);
-      sceneStats[c.name] = stats;
+
+      // Measure pure GPU render time (averaged over 8 frames with full GPU completion sync)
+      const benchRuns = 8;
+      const tBench0 = performance.now();
+      for (let r = 0; r < benchRuns; r += 1) {
+        frame(gpu, (f) => {
+          if (c.activeParticles > 0) {
+            f.computePass((cp) => cp.dispatch(simCompute, Math.ceil(c.activeParticles / WORKGROUP_SIZE)));
+          }
+          f.pass(hdrTarget, (p) => {
+            p.draw(activeFx);
+            if (c.activeParticles > 0) {
+              p.draw(particleDraw, { instances: c.activeParticles });
+            }
+          });
+          if (runBloom) {
+            f.pass(bloomA, bloomHFx);
+            f.pass(bloomB, bloomVFx);
+          }
+          f.pass(outTarget, compFx);
+        });
+      }
+      await gpu.gpu.queue.onSubmittedWorkDone();
+      const gpuMs = +((performance.now() - tBench0) / benchRuns).toFixed(2);
+
+      sceneStats[c.name] = { ...stats, gpuMs };
       sceneBuffers[c.name] = new Uint8Array(pixels);
       writeFileSync(resolve(outDir, `${c.name}.png`), encodePngRgba(width, height, pixels));
 
@@ -592,6 +744,18 @@ async function main() {
       surge_vs_lightroom: meanAbsDiff(
         sceneBuffers["v2-05-32k-surge"],
         sceneBuffers["v2-06-lightroom"]
+      ),
+      chronicle_theater_vs_coaster: meanAbsDiff(
+        sceneBuffers["v3-07-chronicle-theater"],
+        sceneBuffers["v3-08-chronicle-coaster"]
+      ),
+      chronicle_coaster_vs_dive: meanAbsDiff(
+        sceneBuffers["v3-08-chronicle-coaster"],
+        sceneBuffers["v3-09-chronicle-dive"]
+      ),
+      chronicle_theater_vs_dive: meanAbsDiff(
+        sceneBuffers["v3-07-chronicle-theater"],
+        sceneBuffers["v3-09-chronicle-dive"]
       ),
     };
 

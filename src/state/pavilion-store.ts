@@ -1,4 +1,10 @@
-import { PORTAL_ZONES, type ExhibitId, type ZoneId } from "../data/pavilion.ts";
+import {
+  CHRONICLE_ERAS,
+  PORTAL_ZONES,
+  type ChronicleMode,
+  type ExhibitId,
+  type ZoneId,
+} from "../data/pavilion.ts";
 import type { PavilionAudio } from "../engine/audio.ts";
 
 export interface ShockPulse {
@@ -64,16 +70,35 @@ export interface PavilionSnapshot {
   readonly roomMood: number; // 0 = Daylight, 1 = 2550K Night
   readonly roomNightTarget: boolean;
   readonly roomSplitX: number;
+  readonly chronicleWeight: number;
+  readonly chronicleMode: ChronicleMode;
+  readonly chronicleYaw: number;
+  readonly chroniclePitch: number;
+  readonly chronicleFov: number;
+  readonly chronicleFocusCol: number;
+  readonly chronicleFocusTier: number;
+  readonly chronicleFocusBlend: number;
+  readonly chronicleBoost: number;
+  readonly chronicleCoasterS: number;
+  readonly chronicleCoasterKmh: number;
+  readonly chronicleCoasterG: number;
+  readonly chronicleDiveDepth: number;
+  readonly chronicleDiveMps: number;
+  readonly chronicleArchFlash: number;
+  readonly chronicleScrollAccum: number;
+  readonly chronicleEraLabel: string;
   readonly mapOpen: boolean;
   readonly soundEnabled: boolean;
   readonly projectedPortals: readonly ProjectedPortal[];
 }
 
-const HALL_SPAWN_POS: readonly [number, number, number] = [0.0, 1.62, 5.15];
+const HALL_SPAWN_POS: readonly [number, number, number] = [0.0, 1.62, 5.45];
 const OCEAN_SPAWN_POS: readonly [number, number, number] = [0.0, 0.20, 0.92];
 const HALL_FOV_RAD = 1.06;
 const PRISM_INIT_YAW = 0.64;
 const PRISM_INIT_PITCH = 0.22;
+const CHRONICLE_ARCH_SPACING = 26.0;
+const CHRONICLE_DIVE_ERA_SPAN = 16.0;
 
 function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));
@@ -148,6 +173,7 @@ export class PavilionStore {
   private wSurge = 0;
   private wAfterglow = 0;
   private wLightRoom = 0;
+  private wChronicle = 0;
   private shatter = 0;
   private frozenShatter: number | null = null;
 
@@ -178,6 +204,29 @@ export class PavilionStore {
   private roomNightTarget = true;
   private roomMood = 1.0;
   private roomSplitX = 0.44;
+
+  // ZONE 05: CHRONICLE state (360° Theater / Rail Coaster / Cylinder Dive)
+  private chronicleMode: ChronicleMode = 0;
+  private chronicleYaw = 0.14;
+  private chroniclePitch = 0.04;
+  private chronicleTargetYaw = 0.14;
+  private chronicleTargetPitch = 0.04;
+  private chronicleFov = 1.08;
+  private chronicleFocusCol = -1;
+  private chronicleFocusTier = 1;
+  private chronicleFocusBlend = 0;
+  private chronicleScrollAccum = 0;
+  private chronicleBoost = 0;
+  private chroniclePointerHold = false;
+  private chronicleManualBoost = false;
+  private chronicleCoasterS = 14.0;
+  private chronicleCoasterKmh = 98;
+  private chronicleCoasterG = 1.1;
+  private chronicleDiveDepth = 4.0;
+  private chronicleDiveMps = 1.4;
+  private chronicleArchFlash = 0;
+  private chronicleLastArchIdx = 0;
+  private chronicleLastDiveBand = 0;
 
   // Overlay
   private mapOpen = false;
@@ -237,6 +286,68 @@ export class PavilionStore {
     this.roomNightTarget = !this.roomNightTarget;
   }
 
+  setChronicleMode(mode: ChronicleMode): void {
+    if (this.chronicleMode === mode) return;
+    this.chronicleMode = mode;
+    this.chronicleFocusCol = -1;
+    this.chronicleFocusBlend = 0;
+    this.chroniclePointerHold = false;
+    this.chronicleBoost = 0;
+    if (mode === 0) {
+      this.chronicleTargetYaw = 0.14;
+      this.chronicleTargetPitch = 0.04;
+    } else if (mode === 1) {
+      this.chronicleYaw = 0;
+      this.chroniclePitch = 0;
+      this.chronicleTargetYaw = 0;
+      this.chronicleTargetPitch = 0;
+      this.chronicleCoasterS = 15.5;
+      this.chronicleLastArchIdx = Math.floor(this.chronicleCoasterS / CHRONICLE_ARCH_SPACING);
+    } else {
+      this.chronicleTargetYaw = 0.22;
+      this.chronicleTargetPitch = -0.10;
+      this.chronicleDiveDepth = 4.5;
+      this.chronicleLastDiveBand = Math.floor(this.chronicleDiveDepth / CHRONICLE_DIVE_ERA_SPAN);
+    }
+    this.firePulse(0.5, 0.5, 0.85);
+    this.audio.playChronicleSwitch(mode);
+  }
+
+  setChronicleFocus(col: number, tier = 1): void {
+    if (col < 0) {
+      this.chronicleFocusCol = -1;
+      return;
+    }
+    this.chronicleFocusCol = ((col % 12) + 12) % 12;
+    this.chronicleFocusTier = clamp(Math.round(tier), 0, 2);
+    this.chronicleFocusBlend = 1.0;
+  }
+
+  setChronicleView(yaw: number, pitch: number): void {
+    this.chronicleYaw = yaw;
+    this.chronicleTargetYaw = yaw;
+    this.chroniclePitch = clamp(pitch, -0.78, 0.78);
+    this.chronicleTargetPitch = this.chroniclePitch;
+  }
+
+  setChronicleBoost(active: boolean): void {
+    this.chronicleManualBoost = active;
+    if (active) {
+      this.chronicleBoost = Math.max(this.chronicleBoost, 0.85);
+    }
+  }
+
+  setChronicleProgress(coasterS?: number, diveDepth?: number): void {
+    if (typeof coasterS === "number" && Number.isFinite(coasterS)) {
+      this.chronicleCoasterS = coasterS;
+      this.chronicleLastArchIdx = Math.floor(coasterS / CHRONICLE_ARCH_SPACING);
+    }
+    if (typeof diveDepth === "number" && Number.isFinite(diveDepth)) {
+      this.chronicleDiveDepth = diveDepth;
+      this.chronicleLastDiveBand = Math.floor(diveDepth / CHRONICLE_DIVE_ERA_SPAN);
+    }
+  }
+
   toggleSound(): boolean {
     return this.audio.toggle();
   }
@@ -288,6 +399,29 @@ export class PavilionStore {
       this.prismAligned = false;
       this.prismAlign = 0;
       this.prismLockCooldown = 0;
+    } else if (zone === "chronicle") {
+      this.chronicleFocusCol = -1;
+      this.chronicleFocusBlend = 0;
+      this.chroniclePointerHold = false;
+      this.chronicleManualBoost = false;
+      this.chronicleBoost = 0;
+      this.chronicleArchFlash = 0;
+      if (this.chronicleMode === 0) {
+        this.chronicleYaw = 0.14;
+        this.chroniclePitch = 0.04;
+        this.chronicleTargetYaw = 0.14;
+        this.chronicleTargetPitch = 0.04;
+      } else if (this.chronicleMode === 1) {
+        this.chronicleYaw = 0;
+        this.chroniclePitch = 0;
+        this.chronicleTargetYaw = 0;
+        this.chronicleTargetPitch = 0;
+      } else {
+        this.chronicleYaw = 0.22;
+        this.chroniclePitch = -0.10;
+        this.chronicleTargetYaw = 0.22;
+        this.chronicleTargetPitch = -0.10;
+      }
     }
   }
 
@@ -310,6 +444,7 @@ export class PavilionStore {
       this.wSurge = zone === "surge" ? 1 : 0;
       this.wAfterglow = zone === "afterglow" ? 1 : 0;
       this.wLightRoom = zone === "lightroom" ? 1 : 0;
+      this.wChronicle = zone === "chronicle" ? 1 : 0;
       this.resetZoneCamera(zone);
       return;
     }
@@ -332,6 +467,7 @@ export class PavilionStore {
         this.wSurge = 1;
         this.wAfterglow = 0;
         this.wLightRoom = 0;
+        this.wChronicle = 0;
         this.audio.playShatter();
         this.firePulse(0.5, 0.5, 1.15);
       } else {
@@ -386,6 +522,7 @@ export class PavilionStore {
       this.wSurge = 0;
       this.wAfterglow = 0;
       this.wLightRoom = 0;
+      this.wChronicle = 0;
       return;
     }
 
@@ -410,6 +547,7 @@ export class PavilionStore {
     this.wSurge = 1;
     this.wAfterglow = 0;
     this.wLightRoom = 0;
+    this.wChronicle = 0;
     this.frozenShatter = clamp(amount, 0, 1);
     this.shatter = this.frozenShatter;
     this.firePulse(0.5, 0.5, 1.0);
@@ -456,6 +594,15 @@ export class PavilionStore {
       } else if (this.activeZone === "ocean") {
         this.baseYaw -= dx * 1.85;
         this.basePitch = clamp(this.basePitch - dy * 1.25, -0.68, 0.72);
+      } else if (this.activeZone === "chronicle") {
+        if (this.chronicleMode === 1) {
+          this.chronicleTargetYaw = clamp(this.chronicleTargetYaw - dx * 1.85, -1.05, 1.05);
+          this.chronicleTargetPitch = clamp(this.chronicleTargetPitch - dy * 1.15, -0.48, 0.56);
+        } else {
+          // Unrestricted 360° look-around in 360° Theater & Cylinder Dive!
+          this.chronicleTargetYaw -= dx * 2.25;
+          this.chronicleTargetPitch = clamp(this.chronicleTargetPitch - dy * 1.35, -0.78, 0.78);
+        }
       }
 
       this.lastDragX = nx;
@@ -503,6 +650,14 @@ export class PavilionStore {
       return;
     }
 
+    if (this.activeZone === "chronicle" && this.transitionPhase === "idle") {
+      this.isDraggingView = true;
+      if (this.chronicleMode !== 0) {
+        this.chroniclePointerHold = true;
+      }
+      return;
+    }
+
     if (this.activeZone === "surge") {
       if (pointerType === "touch") {
         // Touch: drag steers 32K vortex smoothly, short tap fires shockwave pulse on pointerup
@@ -527,6 +682,7 @@ export class PavilionStore {
     this.isDraggingView = false;
     this.isDraggingSplit = false;
     this.isDraggingSurge = false;
+    this.chroniclePointerHold = false;
 
     if (wasSurgeTap && this.activeZone === "surge") {
       this.fireSurgePulse(this.pointerX, this.pointerY);
@@ -534,6 +690,15 @@ export class PavilionStore {
     }
 
     if (!wasViewClick) return;
+
+    if (this.activeZone === "chronicle") {
+      if (this.chronicleMode === 0) {
+        this.toggleTheaterMonitorAt(this.pointerX, this.pointerY);
+      } else {
+        this.firePulse(this.pointerX, this.pointerY, 0.95);
+      }
+      return;
+    }
 
     if (this.activeZone === "hall") {
       const hitPortal = this.hitTestPortal(this.pointerX, this.pointerY);
@@ -556,10 +721,99 @@ export class PavilionStore {
     }
   }
 
+  private toggleTheaterMonitorAt(nx: number, ny: number): void {
+    const aspect = Math.max(0.32, this.lastAspect);
+    const ndcX = nx * 2 - 1;
+    const ndcY = 1 - ny * 2;
+    const cy = Math.cos(this.chronicleYaw);
+    const sy = Math.sin(this.chronicleYaw);
+    const cp = Math.cos(this.chroniclePitch);
+    const sp = Math.sin(this.chroniclePitch);
+    const fwd: [number, number, number] = [sy * cp, sp, -cy * cp];
+    const right: [number, number, number] = [cy, 0, sy];
+    const up: [number, number, number] = [
+      right[1] * fwd[2] - right[2] * fwd[1],
+      right[2] * fwd[0] - right[0] * fwd[2],
+      right[0] * fwd[1] - right[1] * fwd[0],
+    ];
+    const tanHalf = Math.tan(this.chronicleFov * 0.5);
+    const rdx = fwd[0] + right[0] * ndcX * aspect * tanHalf + up[0] * ndcY * tanHalf;
+    const rdy = fwd[1] + right[1] * ndcX * aspect * tanHalf + up[1] * ndcY * tanHalf;
+    const rdz = fwd[2] + right[2] * ndcX * aspect * tanHalf + up[2] * ndcY * tanHalf;
+    const rLen = Math.hypot(rdx, rdy, rdz) || 1;
+    const dx = rdx / rLen;
+    const dy = rdy / rLen;
+    const dz = rdz / rLen;
+
+    const a = dx * dx + dz * dz;
+    if (a < 1e-5) {
+      this.chronicleFocusCol = -1;
+      return;
+    }
+
+    // Check focused inner panel first so clicking it again smoothly releases focus
+    const hitCell = (radius: number): [number, number] | null => {
+      const t = radius / Math.sqrt(a);
+      const hx = dx * t;
+      const hy = 1.62 + dy * t;
+      const hz = dz * t;
+      let tier = -1;
+      if (hy >= 0.18 && hy <= 1.46) tier = 0;
+      else if (hy >= 1.58 && hy <= 3.04) tier = 1;
+      else if (hy >= 3.16 && hy <= 4.44) tier = 2;
+      if (tier < 0) return null;
+      let ang = Math.atan2(hx, -hz);
+      if (ang < 0) ang += Math.PI * 2;
+      const col = Math.floor(ang / ((Math.PI * 2) / 12)) % 12;
+      return [col, tier];
+    };
+
+    if (this.chronicleFocusCol >= 0 && this.chronicleFocusBlend > 0.25) {
+      const rFoc = lerp(4.6, 3.32, this.chronicleFocusBlend);
+      const hitF = hitCell(rFoc);
+      if (hitF && hitF[0] === this.chronicleFocusCol && hitF[1] === this.chronicleFocusTier) {
+        this.chronicleFocusCol = -1;
+        this.audio.playMonitorFocus(false);
+        return;
+      }
+    }
+
+    const hit = hitCell(4.6);
+    if (!hit) {
+      if (this.chronicleFocusCol >= 0) {
+        this.chronicleFocusCol = -1;
+        this.audio.playMonitorFocus(false);
+      }
+      return;
+    }
+
+    const [col, tier] = hit;
+    if (col === this.chronicleFocusCol && tier === this.chronicleFocusTier) {
+      this.chronicleFocusCol = -1;
+      this.audio.playMonitorFocus(false);
+    } else {
+      this.chronicleFocusCol = col;
+      this.chronicleFocusTier = tier;
+      this.firePulse(nx, ny, 0.72);
+      this.audio.playMonitorFocus(true);
+    }
+  }
+
   triggerSpaceAction(): void {
     if (this.mapOpen) return;
     if (this.activeZone === "prism" && this.prismAligned) {
       this.returnToHall();
+    } else if (this.activeZone === "chronicle") {
+      if (this.chronicleMode === 0) {
+        if (this.chronicleFocusCol >= 0) {
+          this.chronicleFocusCol = -1;
+          this.audio.playMonitorFocus(false);
+        } else {
+          this.toggleTheaterMonitorAt(0.5, 0.5);
+        }
+      } else {
+        this.firePulse(0.5, 0.5, 0.95);
+      }
     } else if (this.activeZone === "surge") {
       this.fireSurgePulse(this.smoothPtrX, this.smoothPtrY);
     } else if (this.activeZone === "ocean") {
@@ -936,6 +1190,111 @@ export class PavilionStore {
         const parallaxPitch = useParallax ? (0.5 - this.smoothPtrY) * 0.11 : 0;
         this.camYaw = lerp(this.camYaw, this.baseYaw + parallaxYaw, 1 - Math.exp(-dt * 8));
         this.camPitch = lerp(this.camPitch, clamp(this.basePitch + parallaxPitch, -0.72, 0.76), 1 - Math.exp(-dt * 8));
+      } else if (this.activeZone === "chronicle" && !this.mapOpen) {
+        const keyTurnYaw =
+          (this.keysDown.has("ArrowRight") || this.keysDown.has("KeyD") ? 1 : 0) -
+          (this.keysDown.has("ArrowLeft") || this.keysDown.has("KeyA") ? 1 : 0);
+        const keyTurnPitch =
+          (this.keysDown.has("ArrowUp") || this.keysDown.has("KeyW") ? 1 : 0) -
+          (this.keysDown.has("ArrowDown") || this.keysDown.has("KeyS") ? 1 : 0);
+
+        const mobileFovLift = aspect < 1.0 ? clamp(0.46 / Math.max(aspect, 0.34), 0.58, 0.94) : Math.tan(1.08 * 0.5);
+        const baseChronicleFov = aspect < 1.0 ? 2 * Math.atan(mobileFovLift) : 1.08;
+
+        if (this.chronicleMode === 0) {
+          // Pattern 1: 360° Monitor Theater
+          if (keyTurnYaw !== 0) {
+            this.chronicleTargetYaw += keyTurnYaw * 1.45 * dt;
+          }
+          if (keyTurnPitch !== 0) {
+            this.chronicleTargetPitch = clamp(this.chronicleTargetPitch + keyTurnPitch * 0.95 * dt, -0.62, 0.72);
+          }
+          const focusTarget = this.chronicleFocusCol >= 0 ? 1.0 : 0.0;
+          this.chronicleFocusBlend = lerp(this.chronicleFocusBlend, focusTarget, 1 - Math.exp(-dt * 8.5));
+          // Slow down focused monitor waterfall smoothly to 0.16x for effortless reading
+          const scrollRate = lerp(1.0, 0.16, this.chronicleFocusBlend);
+          this.chronicleScrollAccum += dt * scrollRate;
+          this.chronicleBoost = lerp(this.chronicleBoost, 0.0, 1 - Math.exp(-dt * 8));
+          this.chronicleFov = lerp(this.chronicleFov, baseChronicleFov - this.chronicleFocusBlend * 0.12, 1 - Math.exp(-dt * 7));
+          speed = 0.22;
+        } else if (this.chronicleMode === 1) {
+          // Pattern 2: Rail Coaster front-row ride!
+          if (keyTurnYaw !== 0) {
+            this.chronicleTargetYaw = clamp(this.chronicleTargetYaw + keyTurnYaw * 1.35 * dt, -1.05, 1.05);
+          } else if (!this.isDraggingView) {
+            // Gently self-center look angle when not dragging so rider faces the rushing track
+            this.chronicleTargetYaw = lerp(this.chronicleTargetYaw, 0, 1 - Math.exp(-dt * 2.6));
+            this.chronicleTargetPitch = lerp(this.chronicleTargetPitch, 0, 1 - Math.exp(-dt * 2.6));
+          }
+          const wantBoost =
+            this.chroniclePointerHold ||
+            this.chronicleManualBoost ||
+            this.keysDown.has("Space") ||
+            this.keysDown.has("ArrowUp") ||
+            this.keysDown.has("KeyW");
+          this.chronicleBoost = lerp(this.chronicleBoost, wantBoost ? 1.0 : 0.0, 1 - Math.exp(-dt * 5.2));
+
+          // Gravity-assisted coaster velocity (faster on drops, thrilling pull on climbs!)
+          const sNow = this.chronicleCoasterS;
+          const dyDs =
+            4.8 * 0.068 * Math.cos(sNow * 0.068) - 2.1 * 0.136 * Math.sin(sNow * 0.136 - 0.6);
+          const gravityFactor = clamp(1.0 - dyDs * 0.55, 0.68, 1.42);
+          const mps = (13.2 + this.chronicleBoost * 21.5) * gravityFactor;
+          this.chronicleCoasterS += mps * dt;
+          this.chronicleCoasterKmh = Math.round(mps * 6.8);
+
+          const dx2 =
+            -11.5 * 0.044 * 0.044 * Math.sin(sNow * 0.044) -
+            4.8 * 0.098 * 0.098 * Math.sin(sNow * 0.098 + 0.9);
+          const latG = Math.abs(dx2) * (mps * mps) * 0.032;
+          const targetG = clamp(1.0 + latG + Math.max(0, -dyDs) * 1.15 + this.chronicleBoost * 0.65, 0.6, 3.8);
+          this.chronicleCoasterG = lerp(this.chronicleCoasterG, targetG, 1 - Math.exp(-dt * 6));
+
+          // Detect passing through monumental Career Milestone Arches
+          const archIdx = Math.floor(this.chronicleCoasterS / CHRONICLE_ARCH_SPACING);
+          if (archIdx !== this.chronicleLastArchIdx) {
+            this.chronicleLastArchIdx = archIdx;
+            this.chronicleArchFlash = 1.0;
+            this.firePulse(0.5, 0.5, 0.95);
+            this.audio.playArchWhoosh();
+          }
+          this.chronicleArchFlash = Math.max(0, this.chronicleArchFlash - dt * 2.4);
+          this.chronicleFov = lerp(this.chronicleFov, baseChronicleFov + this.chronicleBoost * 0.24, 1 - Math.exp(-dt * 5.5));
+          speed = 0.85 + this.chronicleBoost * 1.35;
+        } else {
+          // Pattern 3: Cylinder Dive (360° Monitor Cylinder Vertical Coaster!)
+          if (keyTurnYaw !== 0) {
+            this.chronicleTargetYaw += keyTurnYaw * 1.45 * dt;
+          }
+          if (this.keysDown.has("ArrowDown") || this.keysDown.has("KeyS")) {
+            this.chronicleTargetPitch = clamp(this.chronicleTargetPitch - 0.95 * dt, -0.78, 0.78);
+          }
+          const wantDive =
+            this.chroniclePointerHold ||
+            this.chronicleManualBoost ||
+            this.keysDown.has("Space") ||
+            this.keysDown.has("ArrowUp") ||
+            this.keysDown.has("KeyW");
+          this.chronicleBoost = lerp(this.chronicleBoost, wantDive ? 1.0 : 0.0, 1 - Math.exp(-dt * 4.8));
+
+          const diveMps = 1.45 + this.chronicleBoost * 18.5;
+          this.chronicleDiveMps = diveMps;
+          this.chronicleDiveDepth += diveMps * dt;
+          const diveBand = Math.floor(this.chronicleDiveDepth / CHRONICLE_DIVE_ERA_SPAN);
+          if (diveBand !== this.chronicleLastDiveBand) {
+            this.chronicleLastDiveBand = diveBand;
+            this.chronicleArchFlash = 0.85;
+            this.firePulse(0.5, 0.5, 0.85);
+            this.audio.playArchWhoosh();
+          }
+          this.chronicleArchFlash = Math.max(0, this.chronicleArchFlash - dt * 2.2);
+          this.chronicleFov = lerp(this.chronicleFov, baseChronicleFov + this.chronicleBoost * 0.28, 1 - Math.exp(-dt * 5.5));
+          speed = 0.35 + this.chronicleBoost * 1.55;
+        }
+
+        const cSmooth = 1 - Math.exp(-dt * 10);
+        this.chronicleYaw = lerp(this.chronicleYaw, this.chronicleTargetYaw, cSmooth);
+        this.chroniclePitch = lerp(this.chroniclePitch, this.chronicleTargetPitch, cSmooth);
       }
     } else if (this.transitionPhase === "walk_to_portal" && this.pendingZone) {
       const targetIsSurge = this.pendingZone === "surge";
@@ -958,6 +1317,7 @@ export class PavilionStore {
         this.wSurge = 0;
         this.wAfterglow = this.pendingZone === "afterglow" ? blend : 0;
         this.wLightRoom = this.pendingZone === "lightroom" ? blend : 0;
+        this.wChronicle = this.pendingZone === "chronicle" ? blend : 0;
       }
 
       if (this.transitionT >= 1) {
@@ -972,6 +1332,7 @@ export class PavilionStore {
           this.wSurge = 1;
           this.wAfterglow = 0;
           this.wLightRoom = 0;
+          this.wChronicle = 0;
           this.audio.playShatter();
           this.firePulse(0.5, 0.5, 1.25);
         } else {
@@ -985,6 +1346,7 @@ export class PavilionStore {
           this.wOcean = nextZone === "ocean" ? 1 : 0;
           this.wAfterglow = nextZone === "afterglow" ? 1 : 0;
           this.wLightRoom = nextZone === "lightroom" ? 1 : 0;
+          this.wChronicle = nextZone === "chronicle" ? 1 : 0;
           this.resetZoneCamera(nextZone);
         }
       }
@@ -1008,6 +1370,7 @@ export class PavilionStore {
       this.wSurge *= 1 - blend;
       this.wAfterglow *= 1 - blend;
       this.wLightRoom *= 1 - blend;
+      this.wChronicle *= 1 - blend;
       if (this.transitionT >= 1) {
         this.activeZone = "hall";
         this.pendingZone = null;
@@ -1019,6 +1382,7 @@ export class PavilionStore {
         this.wSurge = 0;
         this.wAfterglow = 0;
         this.wLightRoom = 0;
+        this.wChronicle = 0;
       }
     }
 
@@ -1099,6 +1463,18 @@ export class PavilionStore {
     const isShattering = this.shatter > 0.004 && this.shatter < 0.992;
     const lightMode = this.wHall * (1 - (isShattering ? 1 : 0));
 
+    let chronicleEraIdx = 3; // Default NOW · LAYERX
+    if (this.chronicleMode === 1) {
+      const nextArch = Math.floor((this.chronicleCoasterS + 1.2) / CHRONICLE_ARCH_SPACING) + 1;
+      chronicleEraIdx = ((nextArch % 5) + 5) % 5;
+    } else if (this.chronicleMode === 2) {
+      const band = Math.floor(this.chronicleDiveDepth / CHRONICLE_DIVE_ERA_SPAN);
+      chronicleEraIdx = ((band % 5) + 5) % 5;
+    } else if (this.chronicleFocusCol >= 0) {
+      chronicleEraIdx = ((this.chronicleFocusCol + this.chronicleFocusTier) % 5 + 5) % 5;
+    }
+    const chronicleEraLabel = CHRONICLE_ERAS[chronicleEraIdx] ?? CHRONICLE_ERAS[3];
+
     return {
       time: this.time,
       dt,
@@ -1133,6 +1509,23 @@ export class PavilionStore {
       roomMood: this.roomMood,
       roomNightTarget: this.roomNightTarget,
       roomSplitX: this.roomSplitX,
+      chronicleWeight: this.wChronicle,
+      chronicleMode: this.chronicleMode,
+      chronicleYaw: this.chronicleYaw,
+      chroniclePitch: this.chroniclePitch,
+      chronicleFov: this.chronicleFov,
+      chronicleFocusCol: this.chronicleFocusCol,
+      chronicleFocusTier: this.chronicleFocusTier,
+      chronicleFocusBlend: this.chronicleFocusBlend,
+      chronicleBoost: this.chronicleBoost,
+      chronicleCoasterS: this.chronicleCoasterS,
+      chronicleCoasterKmh: this.chronicleCoasterKmh,
+      chronicleCoasterG: +this.chronicleCoasterG.toFixed(1),
+      chronicleDiveDepth: this.chronicleDiveDepth,
+      chronicleDiveMps: +this.chronicleDiveMps.toFixed(1),
+      chronicleArchFlash: this.chronicleArchFlash,
+      chronicleScrollAccum: this.chronicleScrollAccum,
+      chronicleEraLabel,
       mapOpen: this.mapOpen,
       soundEnabled: this.audio.isEnabled,
       projectedPortals: this.lastProjectedPortals,

@@ -9,7 +9,7 @@
     "preview": "vite preview --host 127.0.0.1 --port 4178",
     "typecheck": "tsc --noEmit",
     "verify:node": "node scripts/verify-gpu-node.mjs",
-    "check:wgsl": "vgpu check src/shaders/particles-sim.wgsl --require-validation && vgpu check src/shaders/particles-render.wgsl --require-validation && vgpu check src/shaders/zone-prism.wgsl --require-validation && vgpu check src/shaders/zone-hall.wgsl --require-validation && vgpu check src/shaders/zone-ocean.wgsl --require-validation && vgpu check src/shaders/zone-surge.wgsl --require-validation && vgpu check src/shaders/zone-shatter.wgsl --require-validation && vgpu check src/shaders/zone-afterglow.wgsl --require-validation && vgpu check src/shaders/zone-lightroom.wgsl --require-validation && vgpu check src/shaders/bloom-blur.wgsl --require-validation && vgpu check src/shaders/composite.wgsl --require-validation"
+    "check:wgsl": "vgpu check src/shaders/particles-sim.wgsl --require-validation && vgpu check src/shaders/particles-render.wgsl --require-validation && vgpu check src/shaders/zone-prism.wgsl --require-validation && vgpu check src/shaders/zone-hall.wgsl --require-validation && vgpu check src/shaders/zone-ocean.wgsl --require-validation && vgpu check src/shaders/zone-surge.wgsl --require-validation && vgpu check src/shaders/zone-shatter.wgsl --require-validation && vgpu check src/shaders/zone-afterglow.wgsl --require-validation && vgpu check src/shaders/zone-lightroom.wgsl --require-validation && vgpu check src/shaders/zone-chronicle.wgsl --require-validation && vgpu check src/shaders/bloom-blur.wgsl --require-validation && vgpu check src/shaders/composite.wgsl --require-validation"
   },
   "dependencies": {
     "vgpu": "^0.7.1"
