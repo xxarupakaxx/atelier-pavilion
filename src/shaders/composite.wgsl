@@ -1,10 +1,10 @@
 import { linearToSrgb3, tonemapAces } from "@vgpu/wgsl-std/color";
 import { hash2 } from "@vgpu/wgsl-std/hash";
 
-// Final HDR Film Composite for YOSHIKI ATELIER PAVILION v2
-// Combines HDR World + 32K Particles + Adaptive Bloom, shockwave optical warp & RGB dispersion
-// (cleanly disabled in Light Room & aligned Prism Arupaka, restrained in Main Hall),
-// adaptive daylight / vivid-prism / ACES tone mapping, subtle vignette, and fine film grain.
+// Final HDR Film Composite for YOSHIKI ATELIER PAVILION v2 (Optimized)
+// - Single-tap fast path for sceneTex when chromatic aberration is negligible (saves 66% scene reads)
+// - Skips bloomTex read completely when bloomAmt < 0.004 (e.g. LIGHT ROOM)
+// - Adaptive daylight / vivid-prism / ACES tone mapping, subtle vignette, and fine film grain
 
 struct CompositeParams {
   time_aspect_bloom_chroma: vec4f,
@@ -24,7 +24,6 @@ fn tonemapPavilionLight(c: vec3f) -> vec3f {
   return x / (vec3f(1.0) + x * 0.16);
 }
 
-// Saturation-preserving highlight curve so aligned PRISM ARUPAKA reproduces the exact RGB icon colors!
 fn tonemapPrismFaithful(c: vec3f) -> vec3f {
   let x = max(c, vec3f(0.0));
   let m = max(x.r, max(x.g, x.b));
@@ -59,7 +58,8 @@ fn fs_main(@location(0) uv: vec2f) -> @location(0) vec4f {
         let origin = vec2f((pulse.x - 0.5) * aspect, pulse.y - 0.5);
         let dVec = pAspect - origin;
         let dist = length(dVec) + 0.0005;
-        let ring = exp(-pow((dist - pulse.z) * 14.0, 2.0));
+        let dr = (dist - pulse.z) * 14.0;
+        let ring = exp(-dr * dr);
         let dir = dVec / dist;
         disp += vec2f(dir.x / aspect, dir.y) * ring * 0.015 * pulse.w * chromaScale;
         shockChroma += ring * pulse.w * chromaScale;
@@ -71,20 +71,28 @@ fn fs_main(@location(0) uv: vec2f) -> @location(0) vec4f {
 
   let fromCenter = baseUv - vec2f(0.5);
   let radialDist = length(fromCenter) + 0.0001;
-  let radialDir = fromCenter / radialDist;
   let chroma = (0.0003 + radialDist * (0.0010 + speed * 0.0020 + overdrive * 0.0014)) * chromaScale * (1.0 - lightMode * 0.92)
     + shockChroma * 0.0058;
 
-  let uvR = clamp(baseUv + radialDir * chroma, vec2f(0.001), vec2f(0.999));
-  let uvB = clamp(baseUv - radialDir * chroma, vec2f(0.001), vec2f(0.999));
+  // Fast 1-tap scene fetch when chromatic dispersion is negligible (PRISM, LIGHT ROOM, MAIN HALL)
+  var sceneCol = vec3f(0.0);
+  if (chroma < 0.00015) {
+    sceneCol = textureSampleLevel(sceneTex, samp, baseUv, 0.0).rgb;
+  } else {
+    let radialDir = fromCenter / radialDist;
+    let uvR = clamp(baseUv + radialDir * chroma, vec2f(0.001), vec2f(0.999));
+    let uvB = clamp(baseUv - radialDir * chroma, vec2f(0.001), vec2f(0.999));
+    let sceneR = textureSampleLevel(sceneTex, samp, uvR, 0.0).r;
+    let sceneG = textureSampleLevel(sceneTex, samp, baseUv, 0.0).g;
+    let sceneB = textureSampleLevel(sceneTex, samp, uvB, 0.0).b;
+    sceneCol = vec3f(sceneR, sceneG, sceneB);
+  }
 
-  let sceneR = textureSampleLevel(sceneTex, samp, uvR, 0.0).r;
-  let sceneG = textureSampleLevel(sceneTex, samp, baseUv, 0.0).g;
-  let sceneB = textureSampleLevel(sceneTex, samp, uvB, 0.0).b;
-  let sceneCol = vec3f(sceneR, sceneG, sceneB);
-
-  let bloomCol = textureSampleLevel(bloomTex, samp, baseUv, 0.0).rgb;
-  let hdr = sceneCol + bloomCol * bloomAmt;
+  var hdr = sceneCol;
+  if (bloomAmt > 0.004) {
+    let bloomCol = textureSampleLevel(bloomTex, samp, baseUv, 0.0).rgb;
+    hdr += bloomCol * bloomAmt;
+  }
 
   let mappedDark = tonemapAces(hdr * 1.08);
   let mappedPrism = tonemapPrismFaithful(hdr);

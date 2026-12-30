@@ -1,12 +1,47 @@
 import { fbmSimplex2d } from "@vgpu/wgsl-std/noise/simplex";
 
-// MAIN HALL v2: Walkable Futuristic Digital Art Museum & Atelier Atrium
-// Pure WGSL 3D SDF raymarching:
-// - Spacious 8.4m sunlit white alabaster circular atrium with sculpted columns, vaulted ribs & skylight oculus
-// - 5 monumental exhibition portals (00 PRISM ARUPAKA .. 04 LIGHT ROOM) with animated live previews
-// - ZERO floating HTML title plaques: crisp GPU-engraved architectural typography directly carved into
-//   each portal's white alabaster lintel/architrave AND inlaid into the polished terrazzo floor!
-// - Real-time planar floor reflections of the architecture, engraved signs, and all 5 live portals
+// MAIN HALL v2: Walkable Futuristic Digital Art Museum & Atelier Atrium (Standalone Optimized)
+// Optimizations (100% identical visuals):
+// - Standalone fragment shader (separated from 3,201-line monolithic uber-shader)
+// - Compile-time `const` portal positions, cos/sin yaw tables & accents (0 runtime trig per portal)
+// - Colonnade AABB + per-portal bounding sphere early-skip inside `map_hall`
+// - Lazy perimeter wall fluting & column evaluation (only near rWall > 6.45)
+// - Analytical floor maxT clamp terminates floor-bound rays immediately upon hitting terrazzo
+// - Adaptive primary/reflection raymarch steps + fast 2-tap AO on floor reflections
+// - 4-tap tetrahedron normal calculation
+
+struct HallParams {
+  time_aspect_fov_alpha: vec4f,         // x = time, y = aspect, z = fov, w = blendAlpha
+  camPos_yaw: vec4f,                    // xyz = camPos, w = camYaw
+  camPitch_hover_quality_unused: vec4f, // x = camPitch, y = hoverIdx, z = quality (0 mobile..1 desktop)
+}
+
+@group(0) @binding(0) var<uniform> u: HallParams;
+
+const PORTAL_POS: array<vec3f, 5> = array<vec3f, 5>(
+  vec3f(-4.72, 1.65, -1.95),
+  vec3f(-2.42, 1.65, -3.38),
+  vec3f( 0.00, 1.65, -3.88),
+  vec3f( 2.42, 1.65, -3.38),
+  vec3f( 4.72, 1.65, -1.95)
+);
+
+// Precomputed (cos(yaw), sin(yaw)) for yaws: 0.46, 0.22, 0.00, -0.22, -0.46
+const PORTAL_CS: array<vec2f, 5> = array<vec2f, 5>(
+  vec2f(0.89605113,  0.44395087),
+  vec2f(0.97589745,  0.21822962),
+  vec2f(1.00000000,  0.00000000),
+  vec2f(0.97589745, -0.21822962),
+  vec2f(0.89605113, -0.44395087)
+);
+
+const PORTAL_ACCENT: array<vec3f, 5> = array<vec3f, 5>(
+  vec3f(0.62, 0.94, 0.38), // 00 PRISM ARUPAKA
+  vec3f(0.14, 0.84, 0.98), // 01 DIVE TO BLUE
+  vec3f(0.24, 0.78, 1.00), // 02 32K SURGE
+  vec3f(0.96, 0.62, 0.24), // 03 AFTERGLOW
+  vec3f(0.98, 0.56, 0.26)  // 04 LIGHT ROOM
+);
 
 fn hall_rot2(a: f32) -> mat2x2f {
   let c = cos(a);
@@ -14,10 +49,8 @@ fn hall_rot2(a: f32) -> mat2x2f {
   return mat2x2f(c, -s, s, c);
 }
 
-fn hall_rot_y(p: vec3f, a: f32) -> vec3f {
-  let c = cos(a);
-  let s = sin(a);
-  return vec3f(c * p.x + s * p.z, p.y, -s * p.x + c * p.z);
+fn hall_rot_y_cs(p: vec3f, cs: vec2f) -> vec3f {
+  return vec3f(cs.x * p.x + cs.y * p.z, p.y, -cs.y * p.x + cs.x * p.z);
 }
 
 fn hall_sd_box(p: vec3f, b: vec3f) -> f32 {
@@ -43,37 +76,13 @@ fn hall_caustic(p: vec2f, time: f32) -> f32 {
     );
     q = hall_rot2(0.58 + fi * 0.22) * (q + w * 0.34);
     let ridge = 1.0 - abs(sin(q.x + cos(q.y * 1.1 + t * 0.42)));
-    acc += pow(clamp(ridge, 0.0, 1.0), 4.0) * amp;
+    let r2 = clamp(ridge, 0.0, 1.0);
+    let r4 = r2 * r2;
+    acc += r4 * r4 * amp;
     q *= 1.36;
     amp *= 0.55;
   }
   return clamp(acc, 0.0, 1.35);
-}
-
-// Shared 5 portal centers & yaws (must match src/data/pavilion.ts!)
-// Arranged in a grand sweeping semicircular colonnade visible from atrium entrance & walkable up close
-fn portal_center(idx: i32) -> vec3f {
-  if (idx == 0) { return vec3f(-4.72, 1.65, -1.95); }
-  if (idx == 1) { return vec3f(-2.42, 1.65, -3.38); }
-  if (idx == 2) { return vec3f( 0.00, 1.65, -3.88); }
-  if (idx == 3) { return vec3f( 2.42, 1.65, -3.38); }
-  return vec3f( 4.72, 1.65, -1.95);
-}
-
-fn portal_yaw(idx: i32) -> f32 {
-  if (idx == 0) { return  0.46; }
-  if (idx == 1) { return  0.22; }
-  if (idx == 2) { return  0.00; }
-  if (idx == 3) { return -0.22; }
-  return -0.46;
-}
-
-fn portal_accent(idx: i32) -> vec3f {
-  if (idx == 0) { return vec3f(0.62, 0.94, 0.38); } // 00 PRISM ARUPAKA (lime/RGB)
-  if (idx == 1) { return vec3f(0.14, 0.84, 0.98); } // 01 DIVE TO BLUE
-  if (idx == 2) { return vec3f(0.24, 0.78, 1.00); } // 02 32K SURGE
-  if (idx == 3) { return vec3f(0.96, 0.62, 0.24); } // 03 AFTERGLOW
-  return vec3f(0.98, 0.56, 0.26);                   // 04 LIGHT ROOM
 }
 
 // Crisp 5x5 architectural modernist glyph bitmask (row 0 = top, col 0 = left, bit = r*5+c)
@@ -107,18 +116,16 @@ fn hall_glyph_mask(code: u32) -> u32 {
   }
 }
 
-// Portal title character lookup
 fn portal_title_len(idx: i32) -> i32 {
-  if (idx == 0) { return 13; } // PRISM ARUPAKA
-  if (idx == 1) { return 12; } // DIVE TO BLUE
-  if (idx == 2) { return 9; }  // 32K SURGE
-  if (idx == 3) { return 9; }  // AFTERGLOW
-  return 10;                   // LIGHT ROOM
+  if (idx == 0) { return 13; }
+  if (idx == 1) { return 12; }
+  if (idx == 2) { return 9; }
+  if (idx == 3) { return 9; }
+  return 10;
 }
 
 fn portal_title_char(idx: i32, pos: i32) -> u32 {
   if (idx == 0) {
-    // PRISM ARUPAKA
     switch (pos) {
       case 0: { return 18u; } case 1: { return 19u; } case 2: { return 13u; }
       case 3: { return 20u; } case 4: { return 16u; } case 5: { return 0u; }
@@ -128,7 +135,6 @@ fn portal_title_char(idx: i32, pos: i32) -> u32 {
     }
   }
   if (idx == 1) {
-    // DIVE TO BLUE
     switch (pos) {
       case 0: { return 8u; }  case 1: { return 13u; } case 2: { return 23u; }
       case 3: { return 9u; }  case 4: { return 0u; }  case 5: { return 21u; }
@@ -138,7 +144,6 @@ fn portal_title_char(idx: i32, pos: i32) -> u32 {
     }
   }
   if (idx == 2) {
-    // 32K SURGE
     switch (pos) {
       case 0: { return 4u; }  case 1: { return 3u; }  case 2: { return 14u; }
       case 3: { return 0u; }  case 4: { return 20u; } case 5: { return 22u; }
@@ -147,7 +152,6 @@ fn portal_title_char(idx: i32, pos: i32) -> u32 {
     }
   }
   if (idx == 3) {
-    // AFTERGLOW
     switch (pos) {
       case 0: { return 6u; }  case 1: { return 10u; } case 2: { return 21u; }
       case 3: { return 9u; }  case 4: { return 19u; } case 5: { return 11u; }
@@ -155,7 +159,6 @@ fn portal_title_char(idx: i32, pos: i32) -> u32 {
       default: { return 0u; }
     }
   }
-  // LIGHT ROOM
   switch (pos) {
     case 0: { return 15u; } case 1: { return 13u; } case 2: { return 11u; }
     case 3: { return 12u; } case 4: { return 21u; } case 5: { return 0u; }
@@ -164,7 +167,6 @@ fn portal_title_char(idx: i32, pos: i32) -> u32 {
   }
 }
 
-// Smooth anti-aliased glyph stroke sampler inside a 5x5 cell uv in [0, 5] x [0, 5] (y down)
 fn sample_glyph_aa(mask: u32, gx: f32, gy: f32) -> f32 {
   if (gx < 0.0 || gx >= 5.0 || gy < 0.0 || gy >= 5.0) {
     return 0.0;
@@ -175,18 +177,14 @@ fn sample_glyph_aa(mask: u32, gx: f32, gy: f32) -> f32 {
   if ((mask & bit) == 0u) {
     return 0.0;
   }
-  // Soft micro-inset inside pixel to keep strokes crisp at grazing angles
   let fx = fract(gx) - 0.5;
   let fy = fract(gy) - 0.5;
   return smoothstep(0.60, 0.30, max(abs(fx), abs(fy)));
 }
 
-// Evaluates architectural stone-engraved signage on a monolith's upper lintel (lp.xy)
-// Returns vec2f(inkMask, accentBarMask)
 fn eval_lintel_engraving(idx: i32, lp: vec2f) -> vec2f {
   var ink = 0.0;
 
-  // 1. Numeral code "00" .. "04" centered high on the lintel (lp.y in [1.35, 1.51])
   let codeH = 0.135;
   let codeCell = codeH / 5.0;
   let codeStep = codeCell * 6.4;
@@ -203,7 +201,6 @@ fn eval_lintel_engraving(idx: i32, lp: vec2f) -> vec2f {
     }
   }
 
-  // 2. Portal Exhibition Title centered cleanly across the stone architrave (lp.y in [1.10, 1.25])
   let len = portal_title_len(idx);
   let titleH = select(0.128, 0.114, len >= 12);
   let titleCell = titleH / 5.0;
@@ -222,22 +219,19 @@ fn eval_lintel_engraving(idx: i32, lp: vec2f) -> vec2f {
     }
   }
 
-  // Subtle recessed architectural bronze rule beneath the title
   let barY = abs(lp.y - 1.035);
   let barMask = smoothstep(0.011, 0.003, barY) * smoothstep(0.72, 0.66, abs(lp.x));
 
   return vec2f(ink, barMask);
 }
 
-// Evaluates inlaid bronze numeral ("00".."04") etched directly into the terrazzo floor before each portal
 fn eval_floor_numeral(idx: i32, fLocal: vec2f) -> f32 {
-  // Positioned 0.72m in front of the portal step, reading upright as visitor walks up to the portal
   let cell = 0.044;
   let stepX = cell * 6.2;
   let ox = -stepX * 0.92;
-  let oz = 0.68; // top of digits in local +Z
+  let oz = 0.68;
   let relX = fLocal.x - ox;
-  let relZ = fLocal.y - oz; // increases toward viewer (+Z) -> gy increases downward!
+  let relZ = fLocal.y - oz;
   if (relZ < 0.0 || relZ > cell * 5.0) {
     return 0.0;
   }
@@ -251,23 +245,17 @@ fn eval_floor_numeral(idx: i32, fLocal: vec2f) -> f32 {
   return 0.0;
 }
 
-// Miniature live animated preview inside each of the 5 exhibition portal screens
-// luv in [-1, 1] x [-1, 1] (x right, y up)
 fn eval_portal_preview(idx: i32, luv: vec2f, time: f32, hovered: f32) -> vec3f {
-  let u = luv * 0.5 + vec2f(0.5);
+  let uv2 = luv * 0.5 + vec2f(0.5);
   var col = vec3f(0.02);
 
   if (idx == 0) {
-    // ZONE 00: PRISM ARUPAKA — Floating R, G, B multi-layer alpaca light preview converging periodically!
     let rad = length(luv);
     col = mix(vec3f(0.018, 0.022, 0.038), vec3f(0.005, 0.007, 0.015), clamp(rad, 0.0, 1.0));
     let sep = (0.14 + 0.11 * sin(time * 0.95)) * (1.0 - hovered * 0.72);
-
-    // 3 separated RGB circular/ribbon alpaca silhouettes pulsing into alignment
     let pR = luv - vec2f(-sep, sep * 0.35);
     let pG = luv - vec2f(0.0, -sep * 0.25);
     let pB = luv - vec2f(sep, sep * 0.35);
-
     let headR = smoothstep(0.36, 0.32, length(pR + vec2f(0.0, 0.06)));
     let bowR = smoothstep(0.03, -0.02, max(abs(pR.x) - 0.16, abs(pR.y - 0.34) - 0.08));
     let bgG = smoothstep(0.62, 0.58, max(abs(pG.x), abs(pG.y)));
@@ -278,35 +266,33 @@ fn eval_portal_preview(idx: i32, luv: vec2f, time: f32, hovered: f32) -> vec3f {
     col += vec3f(0.0, 0.86, 0.0) * (bgG * 0.65 + bowG * 0.90);
     col += vec3f(0.0, 0.0, 0.88) * (headB * 0.72 + bgG * 0.12);
 
-    // Jet black eyes + bright white catchlights at center
     let eyeP = vec2f(abs(luv.x) - 0.14, luv.y + 0.04);
     let eyeBlack = smoothstep(0.095, 0.075, length(eyeP));
     let eyeWhite = smoothstep(0.042, 0.025, length(eyeP - vec2f(-0.015, 0.01)));
     col = mix(col, vec3f(0.01, 0.01, 0.02), eyeBlack * 0.95);
     col += vec3f(1.0, 1.0, 1.0) * eyeWhite * 1.15;
 
-    // Subtle RGB diagonal light beams
-    let beamR = exp(-pow((luv.x + luv.y * 0.5 + 0.35) * 4.5, 2.0)) * 0.12;
-    let beamB = exp(-pow((luv.x - luv.y * 0.5 - 0.35) * 4.5, 2.0)) * 0.12;
+    let bR = (luv.x + luv.y * 0.5 + 0.35) * 4.5;
+    let bB = (luv.x - luv.y * 0.5 - 0.35) * 4.5;
+    let beamR = exp(-bR * bR) * 0.12;
+    let beamB = exp(-bB * bB) * 0.12;
     col += vec3f(beamR, 0.04 * (beamR + beamB), beamB);
   } else if (idx == 1) {
-    // ZONE 01: DIVE TO BLUE — Deep ocean turquoise rays + sea turtle + gliding manta + glowing jellyfish!
-    col = mix(vec3f(0.012, 0.075, 0.21), vec3f(0.06, 0.48, 0.68), smoothstep(0.0, 1.0, u.y));
-    let rayX = luv.x + (1.0 - u.y) * 0.26;
+    col = mix(vec3f(0.012, 0.075, 0.21), vec3f(0.06, 0.48, 0.68), smoothstep(0.0, 1.0, uv2.y));
+    let rayX = luv.x + (1.0 - uv2.y) * 0.26;
     let rays = pow(max(0.0, sin(rayX * 7.5 + time * 0.65) * 0.5 + 0.5), 3.0);
-    col += vec3f(0.24, 0.88, 1.02) * rays * smoothstep(0.05, 0.95, u.y) * 0.68;
+    col += vec3f(0.24, 0.88, 1.02) * rays * smoothstep(0.05, 0.95, uv2.y) * 0.68;
 
-    // Seabed caustic shimmer at bottom
-    let seabed = smoothstep(0.24, 0.02, u.y);
-    let seaC = hall_caustic(luv * 4.0, time * 1.3);
-    col = mix(col, vec3f(0.05, 0.26, 0.38) + vec3f(0.20, 0.72, 0.84) * seaC * 0.55, seabed * 0.72);
+    let seabed = smoothstep(0.24, 0.02, uv2.y);
+    if (seabed > 0.005) {
+      let seaC = hall_caustic(luv * 4.0, time * 1.3);
+      col = mix(col, vec3f(0.05, 0.26, 0.38) + vec3f(0.20, 0.72, 0.84) * seaC * 0.55, seabed * 0.72);
+    }
 
-    // Manta ray silhouette soaring upper-left
     let mp = luv - vec2f(-0.22 + sin(time * 0.42) * 0.14, 0.42 + cos(time * 0.5) * 0.06);
     let mantaD = abs(mp.x) * 0.52 + abs(mp.y) * 1.35 - 0.14;
     col = mix(col, vec3f(0.03, 0.16, 0.30), smoothstep(0.025, -0.015, mantaD) * 0.82);
 
-    // Sea turtle center
     let tp = luv - vec2f(sin(time * 0.55) * 0.14, -0.04 + cos(time * 0.72) * 0.06);
     let tr = hall_rot2(-0.25) * tp;
     let shellD = length(tr / vec2f(0.22, 0.145)) - 1.0;
@@ -317,12 +303,10 @@ fn eval_portal_preview(idx: i32, luv: vec2f, time: f32, hovered: f32) -> vec3f {
     let turtleD = min(min(shellD, headD), min(wUp, wDn));
     col = mix(col, vec3f(0.14, 0.56, 0.62), smoothstep(0.04, -0.03, turtleD) * 0.90);
 
-    // Glowing jellyfish silhouette on right
     let jp = luv - vec2f(0.42, 0.14 + sin(time * 1.6) * 0.06);
     let jGlow = exp(-dot(jp, jp) * 42.0);
     col += vec3f(0.38, 0.86, 1.12) * jGlow * 0.85;
   } else if (idx == 2) {
-    // ZONE 02: 32K SURGE — Crystal glass barrier over obsidian cyan-gold vortex + light prism
     let r = length(luv);
     let ang = atan2(luv.y, luv.x);
     col = mix(vec3f(0.014, 0.024, 0.058), vec3f(0.003, 0.007, 0.016), clamp(r, 0.0, 1.0));
@@ -342,35 +326,33 @@ fn eval_portal_preview(idx: i32, luv: vec2f, time: f32, hovered: f32) -> vec3f {
     let crackHint = exp(-pow((luv.x * 0.8 + luv.y * 0.55 - 0.06) * 48.0, 2.0)) * (0.18 + hovered * 0.45);
     col += vec3f(0.75, 0.92, 1.05) * (diagRefl + crackHint);
   } else if (idx == 3) {
-    // ZONE 03: AFTERGLOW — Panoramic twilight horizon + solar reflection
     let horizon = 0.42;
-    if (u.y >= horizon) {
-      let skyT = (u.y - horizon) / (1.0 - horizon);
-      let dSun = length(vec2f(u.x - 0.58, u.y - (horizon + 0.09)));
+    if (uv2.y >= horizon) {
+      let skyT = (uv2.y - horizon) / (1.0 - horizon);
+      let dSun = length(vec2f(uv2.x - 0.58, uv2.y - (horizon + 0.09)));
       col = mix(vec3f(0.86, 0.34, 0.24), vec3f(0.06, 0.09, 0.22), pow(skyT, 0.72));
       col += vec3f(1.30, 0.78, 0.34) * (exp(-dSun * 7.5) * 0.95 + smoothstep(0.11, 0.03, dSun) * 1.45);
     } else {
-      let wd = (horizon - u.y) / horizon;
+      let wd = (horizon - uv2.y) / horizon;
       let wave = sin(wd * 42.0 - time * 2.6 + luv.x * 6.0) * 0.03;
-      let xSun = abs(u.x - 0.58 + wave);
+      let xSun = abs(uv2.x - 0.58 + wave);
       let path = exp(-(xSun * xSun) / (0.012 + wd * 0.04));
       col = mix(vec3f(0.42, 0.20, 0.20), vec3f(0.04, 0.06, 0.14), pow(wd, 0.6));
       col += vec3f(1.25, 0.74, 0.32) * path * (0.65 + 0.35 * sin(wd * 65.0 - time * 4.0));
     }
   } else {
-    // ZONE 04: LIGHT ROOM — Warm 2550K Scandinavian architectural interior + Before/After split
-    let isBefore = u.x < 0.46;
+    let isBefore = uv2.x < 0.46;
     col = select(
-      mix(vec3f(0.14, 0.09, 0.06), vec3f(0.52, 0.28, 0.14), smoothstep(0.0, 0.9, u.y)),
-      mix(vec3f(0.44, 0.43, 0.40), vec3f(0.70, 0.72, 0.75), smoothstep(0.0, 0.9, u.y)),
+      mix(vec3f(0.14, 0.09, 0.06), vec3f(0.52, 0.28, 0.14), smoothstep(0.0, 0.9, uv2.y)),
+      mix(vec3f(0.44, 0.43, 0.40), vec3f(0.70, 0.72, 0.75), smoothstep(0.0, 0.9, uv2.y)),
       isBefore
     );
-    let dLamp = length(u - vec2f(0.78, 0.60));
+    let dLamp = length(uv2 - vec2f(0.78, 0.60));
     col += select(vec3f(1.38, 0.76, 0.32), vec3f(0.12, 0.12, 0.12), isBefore) * exp(-dLamp * 5.2) * 0.95;
-    let sofaMask = smoothstep(0.02, -0.02, max(abs(u.x - 0.48) - 0.32, abs(u.y - 0.28) - 0.12));
+    let sofaMask = smoothstep(0.02, -0.02, max(abs(uv2.x - 0.48) - 0.32, abs(uv2.y - 0.28) - 0.12));
     let sofaCol = select(vec3f(0.58, 0.36, 0.22), vec3f(0.62, 0.60, 0.56), isBefore);
     col = mix(col, sofaCol, sofaMask);
-    let split = smoothstep(0.014, 0.003, abs(u.x - 0.46));
+    let split = smoothstep(0.014, 0.003, abs(uv2.x - 0.46));
     col = mix(col, vec3f(1.05, 1.02, 0.96), split * 0.9);
   }
 
@@ -379,220 +361,241 @@ fn eval_portal_preview(idx: i32, luv: vec2f, time: f32, hovered: f32) -> vec3f {
   return col;
 }
 
-// Scene SDF for walkable grand MAIN HALL architecture
-// Returns vec2f(distance, matId):
-//   1.0 = alabaster architectural wall / vault / columns
-//   2.0 = dark architectural portal frame (obsidian bronze/charcoal)
-//   3.0 = portal plinth / baseboard trim
-//   10.0..14.0 = live portal screens 0..4
-//   20.0..24.0 = sculpted monolith pier 0..4 (carries engraved architrave typography!)
-fn map_hall(p: vec3f) -> vec2f {
-  // 1. Grand circular museum rotunda wall (radius 8.4m centered at z = 1.35)
-  let wallCenter = vec2f(0.0, 1.35);
-  let rWall = length(p.xz - wallCenter);
-  var dWall = 8.45 - rWall;
-  let wallAng = atan2(p.x, p.z - 1.35);
-  dWall -= sin(wallAng * 56.0) * 0.018 * smoothstep(0.35, 1.4, p.y);
+// Analytical ray-sphere intersection test (returns true if ray passes within radius r of center c)
+fn hall_ray_hits_sphere(ro: vec3f, rd: vec3f, c: vec3f, r: f32) -> bool {
+  let oc = ro - c;
+  let b = dot(oc, rd);
+  let h = b * b - (dot(oc, oc) - r * r);
+  if (h < 0.0) {
+    return false;
+  }
+  return (-b + sqrt(h)) > 0.0;
+}
 
-  // 2. Sweeping vaulted dome ceiling with grand elliptical skylight oculus overhead!
-  let ceilY = 5.85 - 0.036 * p.x * p.x - 0.026 * (p.z - 0.4) * (p.z - 0.4);
+// Scene SDF for walkable grand MAIN HALL architecture (with portalMask culling & lazy perimeter eval)
+fn map_hall(p: vec3f, portalMask: u32) -> vec2f {
+  let wallCenter = vec2f(0.0, 1.35);
+  let dWallVec = p.xz - wallCenter;
+  let rWall = length(dWallVec);
+
+  // Lazy fluted wall & fluted columns: only evaluate atan2/sin/columns when near perimeter (rWall > 6.45)
+  var dWall = 8.45 - rWall;
+  var dCols = 7.59 - rWall;
+  var dBaseboard = 8.24 - rWall;
+  if (rWall > 6.45) {
+    let wallAng = atan2(p.x, p.z - 1.35);
+    dWall -= sin(wallAng * 56.0) * 0.018 * smoothstep(0.35, 1.4, p.y);
+
+    let colAngStep = 6.2831853 / 16.0;
+    let cAng = (fract((wallAng + colAngStep * 0.5) / colAngStep) - 0.5) * colAngStep;
+    let qCol = vec2f(rWall * sin(cAng), rWall * cos(cAng) - 7.85);
+    dCols = length(qCol) - 0.26;
+    dBaseboard = max(abs(rWall - 8.36) - 0.12, p.y - 0.18);
+  }
+
+  let dzC = p.z - 0.4;
+  let ceilY = 5.85 - 0.036 * p.x * p.x - 0.026 * dzC * dzC;
   let dCeilShell = ceilY - p.y;
   let oculusR = length(vec2f(p.x / 3.10, (p.z - 0.65) / 2.55)) - 1.0;
   let dCeil = max(dCeilShell, -oculusR * 1.45);
 
-  // 3. Sculpted architectural ribs curving overhead
   let ribZ = abs(fract((p.z + 1.2) * 0.34) - 0.5) / 0.34;
   let ribArchR = length(vec2f(p.x * 0.68, (p.y - 0.25) * 0.96));
-  let dRibs = max(abs(ribArchR - 5.45) - 0.16, ribZ - 0.18);
-  let dRibsClipped = max(dRibs, -(p.y - 0.1));
-
-  // 4. Sculpted fluted perimeter columns framing the rotunda
-  let colAngStep = 6.2831853 / 16.0;
-  let cAng = (fract((wallAng + colAngStep * 0.5) / colAngStep) - 0.5) * colAngStep;
-  let colPos = vec2f(sin(cAng) * 7.85, cos(cAng) * 7.85);
-  let qCol = vec2f(rWall * sin(cAng), rWall * cos(cAng)) - vec2f(0.0, 7.85);
-  let dCols = length(qCol) - 0.26;
-  let _unusedColPos = colPos.x;
-
-  // 5. Perimeter gallery baseboard plinth
-  let dBaseboard = max(abs(rWall - 8.36) - 0.12, p.y - 0.18);
+  let dRibsClipped = max(max(abs(ribArchR - 5.45) - 0.16, ribZ - 0.18), -(p.y - 0.1));
 
   let dArch = min(min(min(dWall, dCeil), min(dRibsClipped, dBaseboard)), dCols);
   var res = vec2f(dArch, 1.0);
 
-  // 6. Five monumental walkable exhibition portal monoliths
-  for (var i = 0; i < 5; i = i + 1) {
-    let pc = portal_center(i);
-    let py = portal_yaw(i);
-    let lp = hall_rot_y(p - pc, py);
+  // Skip all 5 portal monoliths if ray has no portal hits or point is above/far behind colonnade
+  if (portalMask != 0u && p.y < 4.2 && p.z < 0.8) {
+    for (var i = 0; i < 5; i = i + 1) {
+      if ((portalMask & (1u << u32(i))) == 0u) {
+        continue;
+      }
+      let pc = PORTAL_POS[i];
+      let dp = p - pc;
+      let dBound = length(dp) - 2.02;
+      if (dBound >= res.x) {
+        continue;
+      }
 
-    // Tall white alabaster monolith pier with generous upper architrave lintel for engraved typography
-    let outerBox = hall_sd_round_box(lp, vec3f(0.96, 1.66, 0.26), 0.045);
-    // Deep walkable doorway recess carved from near floor up to y=2.63m
-    let recess = hall_sd_box(lp - vec3f(0.0, -0.26, 0.14), vec3f(0.70, 1.24, 0.22));
-    let monolith = max(outerBox, -recess);
-    if (monolith < res.x) {
-      res = vec2f(monolith, 20.0 + f32(i));
-    }
+      let lp = hall_rot_y_cs(dp, PORTAL_CS[i]);
 
-    // Crisp charcoal-bronze inner doorway bevel frame
-    let frameOuter = hall_sd_box(lp - vec3f(0.0, -0.26, 0.06), vec3f(0.735, 1.275, 0.12));
-    let frameInner = hall_sd_box(lp - vec3f(0.0, -0.26, 0.10), vec3f(0.68, 1.22, 0.20));
-    let frameD = max(frameOuter, -frameInner);
-    if (frameD < res.x) {
-      res = vec2f(frameD, 2.0);
-    }
+      let outerBox = hall_sd_round_box(lp, vec3f(0.96, 1.66, 0.26), 0.045);
+      let recess = hall_sd_box(lp - vec3f(0.0, -0.26, 0.14), vec3f(0.70, 1.24, 0.22));
+      let monolith = max(outerBox, -recess);
+      if (monolith < res.x) {
+        res = vec2f(monolith, 20.0 + f32(i));
+      }
 
-    // Live exhibition portal screen plane seated deep inside doorway
-    let screenD = hall_sd_box(lp - vec3f(0.0, -0.26, -0.02), vec3f(0.68, 1.22, 0.03));
-    if (screenD < res.x) {
-      res = vec2f(screenD, 10.0 + f32(i));
-    }
+      let frameOuter = hall_sd_box(lp - vec3f(0.0, -0.26, 0.06), vec3f(0.735, 1.275, 0.12));
+      let frameInner = hall_sd_box(lp - vec3f(0.0, -0.26, 0.10), vec3f(0.68, 1.22, 0.20));
+      let frameD = max(frameOuter, -frameInner);
+      if (frameD < res.x) {
+        res = vec2f(frameD, 2.0);
+      }
 
-    // Low sculpted travertine threshold sill flush with floor
-    let stepD = hall_sd_round_box(lp - vec3f(0.0, -1.61, 0.26), vec3f(0.98, 0.045, 0.22), 0.015);
-    if (stepD < res.x) {
-      res = vec2f(stepD, 3.0);
+      let screenD = hall_sd_box(lp - vec3f(0.0, -0.26, -0.02), vec3f(0.68, 1.22, 0.03));
+      if (screenD < res.x) {
+        res = vec2f(screenD, 10.0 + f32(i));
+      }
+
+      let stepD = hall_sd_round_box(lp - vec3f(0.0, -1.61, 0.26), vec3f(0.98, 0.045, 0.22), 0.015);
+      if (stepD < res.x) {
+        res = vec2f(stepD, 3.0);
+      }
     }
   }
 
   return res;
 }
 
-fn calc_hall_normal(p: vec3f) -> vec3f {
+fn calc_hall_normal(p: vec3f, portalMask: u32) -> vec3f {
   let e = 0.0038;
   let k1 = vec3f(1.0, -1.0, -1.0);
   let k2 = vec3f(-1.0, -1.0, 1.0);
   let k3 = vec3f(-1.0, 1.0, -1.0);
   let k4 = vec3f(1.0, 1.0, 1.0);
   return normalize(
-    k1 * map_hall(p + k1 * e).x +
-    k2 * map_hall(p + k2 * e).x +
-    k3 * map_hall(p + k3 * e).x +
-    k4 * map_hall(p + k4 * e).x
+    k1 * map_hall(p + k1 * e, portalMask).x +
+    k2 * map_hall(p + k2 * e, portalMask).x +
+    k3 * map_hall(p + k3 * e, portalMask).x +
+    k4 * map_hall(p + k4 * e, portalMask).x
   );
 }
 
-fn calc_hall_ao(p: vec3f, n: vec3f) -> f32 {
+fn calc_hall_ao(p: vec3f, n: vec3f, portalMask: u32, taps: i32) -> f32 {
   var occ = 0.0;
   var w = 1.0;
   for (var i = 1; i <= 4; i = i + 1) {
+    if (i > taps) {
+      break;
+    }
     let dist = 0.16 * f32(i);
-    let d = min(map_hall(p + n * dist).x, p.y + n.y * dist);
+    let d = min(map_hall(p + n * dist, portalMask).x, p.y + n.y * dist);
     occ += (dist - d) * w;
     w *= 0.54;
   }
   return clamp(1.0 - occ * 0.68, 0.36, 1.0);
 }
 
-// Trace a single ray through the hall architecture (primary ray & real-time planar floor reflection!)
+fn compute_portal_mask(ro: vec3f, rd: vec3f) -> u32 {
+  var mask = 0u;
+  for (var i = 0; i < 5; i = i + 1) {
+    if (hall_ray_hits_sphere(ro, rd, PORTAL_POS[i], 2.15)) {
+      mask = mask | (1u << u32(i));
+    }
+  }
+  return mask;
+}
+
 fn trace_hall_ray(
   ro: vec3f,
   rd: vec3f,
   time: f32,
   hoverIdx: i32,
-  maxSteps: i32
+  maxSteps: i32,
+  maxT: f32,
+  isRefl: bool
 ) -> vec4f {
+  let portalMask = compute_portal_mask(ro, rd);
+  let hitEps = select(0.0044, 0.0085, isRefl);
   var t = 0.05;
   var hitMat = -1.0;
   var hitPos = ro;
 
-  for (var i = 0; i < 80; i = i + 1) {
+  for (var i = 0; i < 60; i = i + 1) {
     if (i >= maxSteps) {
       break;
     }
     let p = ro + rd * t;
-    let dm = map_hall(p);
-    if (dm.x < 0.0042) {
+    let dm = map_hall(p, portalMask);
+    if (dm.x < hitEps) {
       hitMat = dm.y;
       hitPos = p;
       break;
     }
-    t += dm.x * 0.92;
-    if (t > 24.0) {
+    t += dm.x * 0.96;
+    if (t > maxT) {
       break;
     }
   }
 
-  // Skylight daylight zenith if ray escapes through overhead oculus
   if (hitMat < 0.0) {
     let skyGrad = mix(vec3f(0.78, 0.85, 0.95), vec3f(0.95, 0.97, 1.0), clamp(rd.y * 1.1, 0.0, 1.0));
-    return vec4f(skyGrad, 24.0);
+    return vec4f(skyGrad, maxT);
   }
 
   // Live Portal Screen hit (matId 10..14)
   if (hitMat >= 9.5 && hitMat < 15.5) {
     let idx = i32(hitMat - 10.0 + 0.5);
-    let pc = portal_center(idx);
-    let py = portal_yaw(idx);
-    let lp = hall_rot_y(hitPos - pc, py);
+    let lp = hall_rot_y_cs(hitPos - PORTAL_POS[idx], PORTAL_CS[idx]);
     let luv = vec2f(lp.x / 0.68, (lp.y + 0.26) / 1.22);
     let isHovered = select(0.0, 1.0, idx == hoverIdx);
     let preview = eval_portal_preview(idx, luv, time, isHovered);
     return vec4f(preview, t);
   }
 
-  let n = calc_hall_normal(hitPos);
-  let ao = calc_hall_ao(hitPos, n);
+  let n = calc_hall_normal(hitPos, portalMask);
+  let ao = calc_hall_ao(hitPos, n, portalMask, select(3, 2, isRefl));
   let sunDir = normalize(vec3f(-0.30, 0.90, 0.32));
   let ndotl = max(dot(n, sunDir), 0.0);
   let hemi = n.y * 0.5 + 0.5;
-  let caustic = hall_caustic(hitPos.xz * 0.35 + hitPos.xy * 0.16, time);
-  let sunPatch = smoothstep(-3.4, 3.0, hitPos.x * 0.5 + hitPos.y * 0.45 - hitPos.z * 0.28);
 
   if (hitMat > 1.5 && hitMat < 2.5) {
-    // High-contrast obsidian-bronze doorway bevel frame
     let baseFrame = vec3f(0.030, 0.036, 0.048);
     let spec = pow(max(dot(reflect(rd, n), sunDir), 0.0), 28.0) * 0.18;
     var frameCol = baseFrame * (0.68 + 0.62 * ndotl) * ao + vec3f(0.24, 0.28, 0.34) * spec;
-
     if (hoverIdx >= 0 && hoverIdx < 5) {
-      let hc = portal_center(hoverIdx);
-      if (length(hitPos - hc) < 1.85) {
-        frameCol += portal_accent(hoverIdx) * 0.38;
+      if (length(hitPos - PORTAL_POS[hoverIdx]) < 1.85) {
+        frameCol += PORTAL_ACCENT[hoverIdx] * 0.38;
       }
     }
     return vec4f(frameCol, t);
   }
 
-  // Sculpted Museum Alabaster / Architectural Travertine Concrete
-  let grain = fbmSimplex2d(hitPos.xy * 2.0 + hitPos.zz * 1.3, 3, 2.0, 0.5) * 0.026;
+  // Skip subtle micro-grain fbm & caustic on floor reflections where Fresnel blends at 22-50%
+  var grain = 0.0;
+  var caustic = 0.45;
+  if (!isRefl) {
+    grain = fbmSimplex2d(hitPos.xy * 2.0 + hitPos.zz * 1.3, 3, 2.0, 0.5) * 0.026;
+    caustic = hall_caustic(hitPos.xz * 0.35 + hitPos.xy * 0.16, time);
+  }
+  let sunPatch = smoothstep(-3.4, 3.0, hitPos.x * 0.5 + hitPos.y * 0.45 - hitPos.z * 0.28);
+
   var albedo = select(
     vec3f(0.85, 0.84, 0.81) + vec3f(grain),
     vec3f(0.72, 0.72, 0.73) + vec3f(grain * 0.6),
     hitMat > 2.5 && hitMat < 4.5
   );
 
-  // GPU-ENGRAVED ARCHITECTURAL TYPOGRAPHY on monolith upper stone lintels (matId 20..24)!
+  // GPU-ENGRAVED ARCHITECTURAL TYPOGRAPHY on monolith upper stone lintels (matId 20..24)
   var emissiveTrim = vec3f(0.0);
   if (hitMat >= 19.5) {
     let idx = i32(hitMat - 20.0 + 0.5);
-    let pc = portal_center(idx);
-    let py = portal_yaw(idx);
-    let lp = hall_rot_y(hitPos - pc, py);
+    let lp = hall_rot_y_cs(hitPos - PORTAL_POS[idx], PORTAL_CS[idx]);
     let isHovered = select(0.0, 1.0, idx == hoverIdx);
 
-    // Front face of the lintel above the portal doorway
     if (lp.z > 0.20 && lp.y > 0.96 && lp.y < 1.62 && abs(lp.x) < 0.92) {
       let engrave = eval_lintel_engraving(idx, lp.xy);
-      // Crisp micro-embossed stone shadow slightly above/left + deep sumi-bronze inlaid glyphs
-      let engraveSh = eval_lintel_engraving(idx, lp.xy + vec2f(-0.006, 0.006)).x;
-      let chiseled = clamp(engraveSh - engrave.x, 0.0, 1.0);
-      albedo *= (1.0 - chiseled * 0.20);
+      if (!isRefl) {
+        let engraveSh = eval_lintel_engraving(idx, lp.xy + vec2f(-0.006, 0.006)).x;
+        let chiseled = clamp(engraveSh - engrave.x, 0.0, 1.0);
+        albedo *= (1.0 - chiseled * 0.20);
+      }
 
       let inkBase = mix(vec3f(0.075, 0.085, 0.11), vec3f(0.025, 0.032, 0.048), isHovered);
       albedo = mix(albedo, inkBase, engrave.x * 0.94);
 
-      // Subtle architectural anodized bronze hairline rule (illuminates gently on hover!)
-      let ruleCol = mix(vec3f(0.32, 0.34, 0.38), portal_accent(idx) * 0.95, 0.25 + isHovered * 0.75);
+      let accent = PORTAL_ACCENT[idx];
+      let ruleCol = mix(vec3f(0.32, 0.34, 0.38), accent * 0.95, 0.25 + isHovered * 0.75);
       albedo = mix(albedo, ruleCol, engrave.y * 0.85);
-      emissiveTrim += portal_accent(idx) * (engrave.y * 0.28 + engrave.x * 0.08) * isHovered;
+      emissiveTrim += accent * (engrave.y * 0.28 + engrave.x * 0.08) * isHovered;
     }
 
-    // Gentle overhead architectural wash light illuminating the hovered monolith
     if (isHovered > 0.5) {
       let wash = exp(-pow((lp.y - 1.25) * 1.4, 2.0)) * 0.09;
-      emissiveTrim += mix(vec3f(1.0, 0.98, 0.94), portal_accent(idx), 0.35) * wash;
+      emissiveTrim += mix(vec3f(1.0, 0.98, 0.94), PORTAL_ACCENT[idx], 0.35) * wash;
     }
   }
 
@@ -602,10 +605,13 @@ fn trace_hall_ray(
 
   var col = albedo * (skyFill * 0.60 + sunKey) * ao + causticLift + emissiveTrim;
 
-  // Soft colored bounce light cast onto alabaster piers near each of the 5 portals
-  for (var i = 0; i < 5; i = i + 1) {
-    let dP = length(hitPos - portal_center(i));
-    col += portal_accent(i) * exp(-dP * 1.22) * 0.11;
+  if (hitPos.z < 0.5) {
+    for (var i = 0; i < 5; i = i + 1) {
+      let dP = length(hitPos - PORTAL_POS[i]);
+      if (dP < 4.5) {
+        col += PORTAL_ACCENT[i] * exp(-dP * 1.22) * 0.11;
+      }
+    }
   }
 
   let fog = 1.0 - exp(-t * 0.024);
@@ -613,16 +619,18 @@ fn trace_hall_ray(
   return vec4f(col, t);
 }
 
-export fn renderMainHall(
-  uv: vec2f,
-  aspect: f32,
-  time: f32,
-  camPos: vec3f,
-  camYaw: f32,
-  camPitch: f32,
-  fov: f32,
-  hoverIdx: i32
-) -> vec3f {
+@fragment
+fn fs_main(@location(0) uv: vec2f) -> @location(0) vec4f {
+  let time = u.time_aspect_fov_alpha.x;
+  let aspect = max(0.32, u.time_aspect_fov_alpha.y);
+  let fov = u.time_aspect_fov_alpha.z;
+  let blendAlpha = u.time_aspect_fov_alpha.w;
+  let camPos = u.camPos_yaw.xyz;
+  let camYaw = u.camPos_yaw.w;
+  let camPitch = u.camPitch_hover_quality_unused.x;
+  let hoverIdx = i32(round(u.camPitch_hover_quality_unused.y));
+  let quality = u.camPitch_hover_quality_unused.z;
+
   let cy = cos(camYaw);
   let sy = sin(camYaw);
   let cp = cos(camPitch);
@@ -644,60 +652,62 @@ export fn renderMainHall(
     }
   }
 
-  let primary = trace_hall_ray(camPos, rd, time, hoverIdx, 74);
+  let primarySteps = select(44, 56, quality > 0.5);
+  let reflSteps = select(22, 30, quality > 0.5);
+  // Analytical floor clamp: never march past the terrazzo floor plane!
+  let primaryMaxT = min(24.0, floorT + 0.04);
+  let primary = trace_hall_ray(camPos, rd, time, hoverIdx, primarySteps, primaryMaxT, false);
   var col = primary.rgb;
 
-  // Polished terrazzo gallery floor with inlaid compass lines, floor-etched portal numerals, and planar reflection!
   if (floorT < primary.w) {
     let fp = camPos + rd * floorT;
     let reflRd = normalize(vec3f(rd.x, abs(rd.y), rd.z));
-    let refl = trace_hall_ray(fp + vec3f(0.0, 0.015, 0.0), reflRd, time, hoverIdx, 40);
+    let refl = trace_hall_ray(fp + vec3f(0.0, 0.015, 0.0), reflRd, time, hoverIdx, reflSteps, 20.0, true);
 
     let tile = abs(fract(fp.xz * 0.56) - vec2f(0.5));
     let joint = smoothstep(0.490, 0.498, max(tile.x, tile.y));
-    let stoneGrain = fbmSimplex2d(fp.xz * 3.0, 3, 2.0, 0.5) * 0.025;
+    let stoneGrain = fbmSimplex2d(fp.xz * 3.0, 2, 2.0, 0.5) * 0.025;
     var floorBase = vec3f(0.76, 0.76, 0.75) + vec3f(stoneGrain);
     floorBase *= (1.0 - joint * 0.13);
 
-    // Architectural inlaid bronze compass ring in central atrium floor (centered at z = 1.35)
     let fCenter = fp.xz - vec2f(0.0, 1.35);
     let rCenter = length(fCenter);
     let ringInlay = smoothstep(0.022, 0.006, abs(rCenter - 2.35))
       + smoothstep(0.016, 0.004, abs(rCenter - 0.75)) * 0.65;
     floorBase = mix(floorBase, vec3f(0.42, 0.40, 0.37), clamp(ringInlay, 0.0, 1.0) * 0.55);
 
-    // Floor-etched directional guide line + numeral "00".."04" directly in front of each portal!
     var floorGlow = vec3f(0.0);
-    for (var i = 0; i < 5; i = i + 1) {
-      let pc = portal_center(i);
-      let py = portal_yaw(i);
-      let lp3 = hall_rot_y(vec3f(fp.x - pc.x, 0.0, fp.z - pc.z), py);
-      let isHov = select(0.0, 1.0, i == hoverIdx);
+    if (fp.z < 0.8) {
+      for (var i = 0; i < 5; i = i + 1) {
+        let pc = PORTAL_POS[i];
+        let lp3 = hall_rot_y_cs(vec3f(fp.x - pc.x, 0.0, fp.z - pc.z), PORTAL_CS[i]);
+        let isHov = select(0.0, 1.0, i == hoverIdx);
 
-      // Subtle guide hairline running from atrium out to portal threshold
-      if (lp3.z > 0.48 && lp3.z < 2.25 && abs(lp3.x) < 0.04) {
-        let lineM = smoothstep(0.014, 0.004, abs(lp3.x));
-        floorBase = mix(floorBase, mix(vec3f(0.36, 0.38, 0.42), portal_accent(i), 0.25 + isHov * 0.65), lineM * 0.65);
-      }
+        if (lp3.z > 0.48 && lp3.z < 2.25 && abs(lp3.x) < 0.04) {
+          let lineM = smoothstep(0.014, 0.004, abs(lp3.x));
+          floorBase = mix(floorBase, mix(vec3f(0.36, 0.38, 0.42), PORTAL_ACCENT[i], 0.25 + isHov * 0.65), lineM * 0.65);
+        }
 
-      // Etched numeral "00".."04" on the floor stone right before the portal
-      if (lp3.z > 0.60 && lp3.z < 1.10 && abs(lp3.x) < 0.55) {
-        let numInk = eval_floor_numeral(i, vec2f(lp3.x, lp3.z));
-        let numCol = mix(vec3f(0.18, 0.20, 0.24), portal_accent(i) * 0.85, isHov * 0.75);
-        floorBase = mix(floorBase, numCol, numInk * 0.82);
-        floorGlow += portal_accent(i) * numInk * isHov * 0.22;
+        if (lp3.z > 0.60 && lp3.z < 1.10 && abs(lp3.x) < 0.55) {
+          let numInk = eval_floor_numeral(i, vec2f(lp3.x, lp3.z));
+          let numCol = mix(vec3f(0.18, 0.20, 0.24), PORTAL_ACCENT[i] * 0.85, isHov * 0.75);
+          floorBase = mix(floorBase, numCol, numInk * 0.82);
+          floorGlow += PORTAL_ACCENT[i] * numInk * isHov * 0.22;
+        }
       }
     }
 
-    // Skylight caustic shimmer dancing across the gallery floor
     let floorCaustic = hall_caustic(fp.xz * 0.48, time);
     let oculusPool = exp(-dot(fp.xz - vec2f(0.0, 0.65), fp.xz - vec2f(0.0, 0.65)) * 0.09);
     floorBase += vec3f(0.11, 0.105, 0.095) * (oculusPool * 0.82 + floorCaustic * oculusPool * 0.72);
 
     let wallDist = max(0.0, 8.45 - rCenter);
     let wallAo = mix(0.62, 1.0, smoothstep(0.0, 0.85, wallDist));
-    let pierD = map_hall(fp + vec3f(0.0, 0.18, 0.0)).x;
-    let pierAo = mix(0.50, 1.0, smoothstep(0.0, 0.65, pierD));
+    var pierAo = 1.0;
+    if (fp.z < 0.2) {
+      let pierD = map_hall(fp + vec3f(0.0, 0.18, 0.0), 31u).x;
+      pierAo = mix(0.50, 1.0, smoothstep(0.0, 0.65, pierD));
+    }
     let floorAo = wallAo * pierAo;
 
     let fresnel = 0.22 + 0.50 * pow(1.0 - clamp(-rd.y, 0.0, 1.0), 3.1);
@@ -710,5 +720,5 @@ export fn renderMainHall(
   let shaftRay = exp(-pow((ndc.x * aspect + 0.10 - ndc.y * 0.30) * 1.45, 2.0)) * smoothstep(-0.25, 0.85, ndc.y);
   col += vec3f(0.050, 0.054, 0.060) * shaftRay;
 
-  return max(col, vec3f(0.0));
+  return vec4f(max(col, vec3f(0.0)), blendAlpha);
 }

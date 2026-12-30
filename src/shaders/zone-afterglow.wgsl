@@ -1,9 +1,18 @@
 import { fbmSimplex2d, simplex2d } from "@vgpu/wgsl-std/noise/simplex";
 import { hash2 } from "@vgpu/wgsl-std/hash";
 
-// ZONE 03: AFTERGLOW (Immersive Twilight Theater)
+// ZONE 03: AFTERGLOW — Standalone Immersive Twilight Theater
 // Panoramic HDR twilight horizon, volumetric crepuscular god-rays, backlit cloud deck,
 // pinpoint twilight stars, liquid ocean Fresnel reflection, and click optical shockwaves.
+
+struct AfterglowParams {
+  time_aspect_quality_alpha: vec4f, // x = time, y = aspect, z = quality, w = blendAlpha
+  pointer: vec4f,
+  pulse0: vec4f,
+  pulse1: vec4f,
+}
+
+@group(0) @binding(0) var<uniform> u: AfterglowParams;
 
 fn ag_domain_warp(p: vec2f, t: f32) -> f32 {
   let q = vec2f(
@@ -45,16 +54,15 @@ fn ag_eval_pulse(uv: vec2f, aspect: f32, pulse: vec4f) -> vec3f {
   return vec3f(disp.x, disp.y, glow);
 }
 
-export fn renderAfterglowZone(
-  uv_in: vec2f,
-  aspect: f32,
-  time: f32,
-  ptr: vec2f,
-  pulse0: vec4f,
-  pulse1: vec4f
-) -> vec3f {
-  let sw0 = ag_eval_pulse(uv_in, aspect, pulse0);
-  let sw1 = ag_eval_pulse(uv_in, aspect, pulse1);
+@fragment
+fn fs_main(@location(0) uv_in: vec2f) -> @location(0) vec4f {
+  let time = u.time_aspect_quality_alpha.x;
+  let aspect = max(0.32, u.time_aspect_quality_alpha.y);
+  let blendAlpha = u.time_aspect_quality_alpha.w;
+  let ptr = u.pointer.xy;
+
+  let sw0 = ag_eval_pulse(uv_in, aspect, u.pulse0);
+  let sw1 = ag_eval_pulse(uv_in, aspect, u.pulse1);
   let swDisp = vec2f((sw0.x + sw1.x) / aspect, sw0.y + sw1.y);
   let swGlow = sw0.z + sw1.z;
   let uv = clamp(uv_in + swDisp * 0.72, vec2f(0.001), vec2f(0.999));
@@ -107,20 +115,24 @@ export fn renderAfterglowZone(
   sky = sky + cCore * (sunCorona + sunDisc);
   sky = sky + cAccent * exp(-dSun * 2.3) * 0.28;
 
+  // Skip 10-octave domain-warped clouds outside the visible cloud elevation band
   let cloudY = (horizonY - sampleUv.y) / max(horizonY, 0.001);
-  let cloudCoord = vec2f(
-    (sampleUv.x - 0.5) * aspect / (cloudY + 0.28) * 0.66 + time * 0.016,
-    1.0 / (cloudY + 0.28) * 0.36
-  );
-  let cloudDensity = ag_domain_warp(cloudCoord * 0.72, time * 0.28);
-  let cloudSoft = smoothstep(-0.22, 0.48, cloudDensity);
-  let cloudMask = cloudSoft * smoothstep(0.02, 0.20, cloudY) * smoothstep(0.95, 0.22, cloudY);
+  if (cloudY > 0.02 && cloudY < 0.95) {
+    let cloudBand = smoothstep(0.02, 0.20, cloudY) * smoothstep(0.95, 0.22, cloudY);
+    let cloudCoord = vec2f(
+      (sampleUv.x - 0.5) * aspect / (cloudY + 0.28) * 0.66 + time * 0.016,
+      1.0 / (cloudY + 0.28) * 0.36
+    );
+    let cloudDensity = ag_domain_warp(cloudCoord * 0.72, time * 0.28);
+    let cloudSoft = smoothstep(-0.22, 0.48, cloudDensity);
+    let cloudMask = cloudSoft * cloudBand;
 
-  let sunBacklight = exp(-dSun * 3.1);
-  let cloudShadow = mix(cDeep * 0.15, cAccent * 0.14, pow(skyT, 2.0));
-  let cloudLit = mix(cAccent * 0.70, cCore * 1.75, sunBacklight);
-  let rim = smoothstep(0.10, 0.58, cloudSoft) * (0.22 + 0.78 * sunBacklight);
-  sky = mix(sky, mix(cloudShadow, cloudLit, rim), cloudMask * 0.72);
+    let sunBacklight = exp(-dSun * 3.1);
+    let cloudShadow = mix(cDeep * 0.15, cAccent * 0.14, pow(skyT, 2.0));
+    let cloudLit = mix(cAccent * 0.70, cCore * 1.75, sunBacklight);
+    let rim = smoothstep(0.10, 0.58, cloudSoft) * (0.22 + 0.78 * sunBacklight);
+    sky = mix(sky, mix(cloudShadow, cloudLit, rim), cloudMask * 0.72);
+  }
 
   let toSun = sAspect - sunAspect;
   let rayAngle = atan2(toSun.y, toSun.x);
@@ -130,18 +142,22 @@ export fn renderAfterglowZone(
   let rayFade = exp(-dSun * 1.75) * smoothstep(0.03, 0.15, dSun);
   sky = sky + mix(cAccent, cCore, 0.72) * shafts * rayFade * 0.46;
 
-  let ridgeNoise = fbmSimplex2d(vec2f(sampleUv.x * 4.2 + 1.4, 0.2), 3, 2.1, 0.5);
-  let ridgeHeight = (0.014 + max(0.0, ridgeNoise) * 0.038) * smoothstep(0.84, 0.08, abs(sampleUv.x - 0.20));
-  let ridgeMask = smoothstep(horizonY - ridgeHeight - 0.003, horizonY - ridgeHeight + 0.003, sampleUv.y);
-  let ridgeCol = mix(cDeep * 0.06, cAccent * 0.08, exp(-dSun * 2.8));
-  sky = mix(sky, ridgeCol, ridgeMask * 0.92);
+  if (sampleUv.y > horizonY - 0.056) {
+    let ridgeNoise = fbmSimplex2d(vec2f(sampleUv.x * 4.2 + 1.4, 0.2), 3, 2.1, 0.5);
+    let ridgeHeight = (0.014 + max(0.0, ridgeNoise) * 0.038) * smoothstep(0.84, 0.08, abs(sampleUv.x - 0.20));
+    let ridgeMask = smoothstep(horizonY - ridgeHeight - 0.003, horizonY - ridgeHeight + 0.003, sampleUv.y);
+    let ridgeCol = mix(cDeep * 0.06, cAccent * 0.08, exp(-dSun * 2.8));
+    sky = mix(sky, ridgeCol, ridgeMask * 0.92);
+  }
 
   var outCol = sky;
 
   if (!isWater) {
-    let starSpark = ag_stars(uv, aspect, time, 62.0, 0.964);
     let starVis = smoothstep(0.42, 0.04, skyT);
-    outCol = outCol + vec3f(0.95, 0.92, 1.0) * starSpark * starVis * 1.1;
+    if (starVis > 0.005) {
+      let starSpark = ag_stars(uv, aspect, time, 62.0, 0.964);
+      outCol = outCol + vec3f(0.95, 0.92, 1.0) * starSpark * starVis * 1.1;
+    }
   } else {
     let fresnel = mix(0.80, 0.19, pow(waterDepth, 0.58));
     let abyss = cDeep * vec3f(0.06, 0.08, 0.15);
@@ -169,5 +185,5 @@ export fn renderAfterglowZone(
   let dPtr = length((uv_in - ptr) * vec2f(aspect, 1.0));
   outCol = outCol + mix(cAccent, cCore, 0.65) * exp(-dPtr * 9.5) * 0.07;
 
-  return max(outCol, vec3f(0.0));
+  return vec4f(max(outCol, vec3f(0.0)), blendAlpha);
 }

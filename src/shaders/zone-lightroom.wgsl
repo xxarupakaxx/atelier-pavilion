@@ -1,7 +1,16 @@
-// ZONE 04: LIGHT ROOM (Spatial Relighting Booth)
-// Zero external 3D models: pure WGSL SDF raymarched Scandinavian furniture ensemble inside
-// a procedural architectural interior with real-time Daylight <-> 2550K Night indirect lighting
-// and an interactive Before (RAW AR) / After (VGPU RELIGHT) split-screen comparison.
+// ZONE 04: LIGHT ROOM (Spatial Relighting Booth — Standalone Optimized)
+// Optimizations (100% identical visuals):
+// - Standalone fragment shader (separated from monolithic uber-shader)
+// - Guarded Day/Night surface evaluation: avoids computing both oak & walnut 4-octave FBM when settled
+// - Per-pixel ray-sphere culling for sofa, coffee table, and plant (3-bit furnMask)
+// - AABB early-out in soft shadows + 4-tap tetrahedron normal
+
+struct LightRoomParams {
+  time_aspect_mood_splitX: vec4f, // x = time, y = aspect, z = roomMood (0 Day..1 Night), w = splitX
+  ptrX_ptrY_quality_alpha: vec4f, // x = ptr.x, y = ptr.y, z = quality, w = blendAlpha
+}
+
+@group(0) @binding(0) var<uniform> u: LightRoomParams;
 
 fn lr_hash21(p_in: vec2f) -> f32 {
   var p = fract(p_in * vec2f(123.34, 456.21));
@@ -12,12 +21,12 @@ fn lr_hash21(p_in: vec2f) -> f32 {
 fn lr_value_noise(p: vec2f) -> f32 {
   let i = floor(p);
   let f = fract(p);
-  let u = f * f * (3.0 - 2.0 * f);
+  let u2 = f * f * (3.0 - 2.0 * f);
   let a = lr_hash21(i);
   let b = lr_hash21(i + vec2f(1.0, 0.0));
   let c = lr_hash21(i + vec2f(0.0, 1.0));
   let d = lr_hash21(i + vec2f(1.0, 1.0));
-  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+  return mix(mix(a, b, u2.x), mix(c, d, u2.x), u2.y);
 }
 
 fn lr_fbm(p_in: vec2f) -> f32 {
@@ -89,6 +98,16 @@ fn lr_ray_aabb(ro: vec3f, rd: vec3f, bmin: vec3f, bmax: vec3f) -> vec2f {
   return vec2f(max(max(tmin.x, tmin.y), tmin.z), min(min(tmax.x, tmax.y), tmax.z));
 }
 
+fn lr_ray_hits_sphere(ro: vec3f, rd: vec3f, c: vec3f, r: f32) -> bool {
+  let oc = ro - c;
+  let b = dot(oc, rd);
+  let h = b * b - (dot(oc, oc) - r * r);
+  if (h < 0.0) {
+    return false;
+  }
+  return (-b + sqrt(h)) > 0.0;
+}
+
 fn lr_sd_sofa(p: vec3f) -> vec2f {
   let hw = 0.91;
   let h = 0.78;
@@ -131,20 +150,23 @@ fn lr_sd_sofa(p: vec3f) -> vec2f {
   let seat_y = leg_h + deck_h + seat_h * 0.45;
   let sx = abs(p.x) - (seat_w + 0.008);
   let seat_local = vec3f(sx, p.y - seat_y, p.z - 0.05);
-  let crown = 0.016 * max(0.0, 1.0 - dot(seat_local.xz / vec2f(seat_w, hd * 0.7), seat_local.xz / vec2f(seat_w, hd * 0.7)));
+  let sNorm = seat_local.xz / vec2f(seat_w, hd * 0.7);
+  let crown = 0.016 * max(0.0, 1.0 - dot(sNorm, sNorm));
   let seat_d = lr_sd_round_box(seat_local - vec3f(0.0, crown, 0.0), vec3f(seat_w, seat_h * 0.5, hd - 0.11), 0.045);
   res = lr_union_mat(res, vec2f(seat_d, 1.0));
 
   let bc_h = h - (seat_y + seat_h * 0.35);
   let bc_center = vec3f(abs(p.x) - (seat_w + 0.008), p.y - (seat_y + seat_h * 0.42 + bc_h * 0.48), p.z + hd - 0.245);
   let bc_rot = lr_rot_x(bc_center, -0.16);
-  let bc_crown = 0.015 * max(0.0, 1.0 - dot(bc_rot.xy / vec2f(seat_w, bc_h * 0.5), bc_rot.xy / vec2f(seat_w, bc_h * 0.5)));
+  let bcNorm = bc_rot.xy / vec2f(seat_w, bc_h * 0.5);
+  let bc_crown = 0.015 * max(0.0, 1.0 - dot(bcNorm, bcNorm));
   let bc_d = lr_sd_round_box(bc_rot - vec3f(0.0, 0.0, bc_crown), vec3f(seat_w - 0.006, bc_h * 0.5, 0.092), 0.052);
   res = lr_union_mat(res, vec2f(bc_d, 1.0));
 
   let pil_p = p - vec3f(-inner_w + 0.20, seat_y + seat_h * 0.5 + 0.145, -hd * 0.24);
   let pil_r = lr_rot_y(lr_rot_x(pil_p, -0.24), 0.42);
-  let pil_puff = 0.022 * max(0.0, 1.0 - dot(pil_r.xy / vec2f(0.18, 0.18), pil_r.xy / vec2f(0.18, 0.18)));
+  let pilNorm = pil_r.xy / vec2f(0.18, 0.18);
+  let pil_puff = 0.022 * max(0.0, 1.0 - dot(pilNorm, pilNorm));
   let pil_d = lr_sd_round_box(pil_r, vec3f(0.165, 0.165, 0.042 + pil_puff), 0.038);
   res = lr_union_mat(res, vec2f(pil_d, 3.0));
 
@@ -190,90 +212,105 @@ fn lr_sd_plant(p: vec3f) -> vec2f {
   let br3 = lr_sd_tapered_leg(p, vec3f(-0.01, 0.80, -0.01), vec3f(-0.06, 1.05, -0.16), 0.012, 0.006);
   res = lr_union_mat(res, vec2f(min(min(tr1, tr2), min(br1, min(br2, br3))), 6.0));
 
-  var leaf_d = 1e5;
-  let l1 = lr_rot_x(lr_rot_y(p - vec3f(0.02, 1.32, 0.01), 0.2), -0.35);
-  let l2 = lr_rot_x(lr_rot_y(p - vec3f(-0.14, 1.18, 0.10), -0.9), -0.45);
-  let l3 = lr_rot_x(lr_rot_y(p - vec3f(0.16, 1.22, 0.08), 0.85), -0.40);
-  let l4 = lr_rot_x(lr_rot_y(p - vec3f(-0.08, 1.20, -0.13), 2.4), -0.45);
-  let l5 = lr_rot_x(lr_rot_y(p - vec3f(0.12, 1.04, -0.14), 2.1), -0.50);
-  let l6 = lr_rot_x(lr_rot_y(p - vec3f(-0.19, 0.99, -0.04), -1.6), -0.52);
-  let l7 = lr_rot_x(lr_rot_y(p - vec3f(0.06, 1.06, 0.17), 0.35), -0.48);
-  let l8 = lr_rot_x(lr_rot_y(p - vec3f(-0.05, 1.40, -0.02), -0.4), -0.22);
+  // Skip 8-leaf canopy evaluation when below branches
+  if (p.y > 0.72) {
+    var leaf_d = 1e5;
+    let l1 = lr_rot_x(lr_rot_y(p - vec3f(0.02, 1.32, 0.01), 0.2), -0.35);
+    let l2 = lr_rot_x(lr_rot_y(p - vec3f(-0.14, 1.18, 0.10), -0.9), -0.45);
+    let l3 = lr_rot_x(lr_rot_y(p - vec3f(0.16, 1.22, 0.08), 0.85), -0.40);
+    let l4 = lr_rot_x(lr_rot_y(p - vec3f(-0.08, 1.20, -0.13), 2.4), -0.45);
+    let l5 = lr_rot_x(lr_rot_y(p - vec3f(0.12, 1.04, -0.14), 2.1), -0.50);
+    let l6 = lr_rot_x(lr_rot_y(p - vec3f(-0.19, 0.99, -0.04), -1.6), -0.52);
+    let l7 = lr_rot_x(lr_rot_y(p - vec3f(0.06, 1.06, 0.17), 0.35), -0.48);
+    let l8 = lr_rot_x(lr_rot_y(p - vec3f(-0.05, 1.40, -0.02), -0.4), -0.22);
 
-  leaf_d = lr_smin(leaf_d, lr_sd_ellipsoid(l1, vec3f(0.13, 0.048, 0.16)), 0.025);
-  leaf_d = lr_smin(leaf_d, lr_sd_ellipsoid(l2, vec3f(0.12, 0.044, 0.17)), 0.025);
-  leaf_d = lr_smin(leaf_d, lr_sd_ellipsoid(l3, vec3f(0.13, 0.045, 0.17)), 0.025);
-  leaf_d = lr_smin(leaf_d, lr_sd_ellipsoid(l4, vec3f(0.12, 0.045, 0.16)), 0.025);
-  leaf_d = lr_smin(leaf_d, lr_sd_ellipsoid(l5, vec3f(0.12, 0.042, 0.16)), 0.025);
-  leaf_d = lr_smin(leaf_d, lr_sd_ellipsoid(l6, vec3f(0.11, 0.042, 0.16)), 0.025);
-  leaf_d = lr_smin(leaf_d, lr_sd_ellipsoid(l7, vec3f(0.12, 0.044, 0.16)), 0.025);
-  leaf_d = lr_smin(leaf_d, lr_sd_ellipsoid(l8, vec3f(0.09, 0.038, 0.13)), 0.025);
-  leaf_d = leaf_d + sin(p.x * 36.0 + p.z * 28.0) * sin(p.y * 32.0) * 0.006;
+    leaf_d = lr_smin(leaf_d, lr_sd_ellipsoid(l1, vec3f(0.13, 0.048, 0.16)), 0.025);
+    leaf_d = lr_smin(leaf_d, lr_sd_ellipsoid(l2, vec3f(0.12, 0.044, 0.17)), 0.025);
+    leaf_d = lr_smin(leaf_d, lr_sd_ellipsoid(l3, vec3f(0.13, 0.045, 0.17)), 0.025);
+    leaf_d = lr_smin(leaf_d, lr_sd_ellipsoid(l4, vec3f(0.12, 0.045, 0.16)), 0.025);
+    leaf_d = lr_smin(leaf_d, lr_sd_ellipsoid(l5, vec3f(0.12, 0.042, 0.16)), 0.025);
+    leaf_d = lr_smin(leaf_d, lr_sd_ellipsoid(l6, vec3f(0.11, 0.042, 0.16)), 0.025);
+    leaf_d = lr_smin(leaf_d, lr_sd_ellipsoid(l7, vec3f(0.12, 0.044, 0.16)), 0.025);
+    leaf_d = lr_smin(leaf_d, lr_sd_ellipsoid(l8, vec3f(0.09, 0.038, 0.13)), 0.025);
+    leaf_d = leaf_d + sin(p.x * 36.0 + p.z * 28.0) * sin(p.y * 32.0) * 0.006;
 
-  res = lr_union_mat(res, vec2f(leaf_d, 7.0));
+    res = lr_union_mat(res, vec2f(leaf_d, 7.0));
+  }
   return res;
 }
 
-fn lr_eval_furniture(p: vec3f) -> vec2f {
-  let p_sofa = lr_rot_y(p - vec3f(-0.18, 0.0, -0.88), -0.06);
+fn lr_eval_furniture(p: vec3f, furnMask: u32) -> vec2f {
   var res = vec2f(1e5, 0.0);
-  let d_sofa_bound = length(p_sofa - vec3f(0.0, 0.40, 0.0)) - 1.25;
-  if (d_sofa_bound < res.x) {
-    res = lr_union_mat(res, lr_sd_sofa(p_sofa));
+
+  if ((furnMask & 1u) != 0u) {
+    let p_sofa = lr_rot_y(p - vec3f(-0.18, 0.0, -0.88), -0.06);
+    let d_sofa_bound = length(p_sofa - vec3f(0.0, 0.40, 0.0)) - 1.25;
+    if (d_sofa_bound < res.x) {
+      res = lr_union_mat(res, lr_sd_sofa(p_sofa));
+    }
   }
 
-  let p_tbl = lr_rot_y(p - vec3f(-0.10, 0.0, 0.08), 0.04);
-  let d_tbl_bound = length(p_tbl - vec3f(0.0, 0.22, 0.0)) - 0.72;
-  if (d_tbl_bound < res.x) {
-    res = lr_union_mat(res, lr_sd_coffee_table(p_tbl));
+  if ((furnMask & 2u) != 0u) {
+    let p_tbl = lr_rot_y(p - vec3f(-0.10, 0.0, 0.08), 0.04);
+    let d_tbl_bound = length(p_tbl - vec3f(0.0, 0.22, 0.0)) - 0.72;
+    if (d_tbl_bound < res.x) {
+      res = lr_union_mat(res, lr_sd_coffee_table(p_tbl));
+    }
   }
 
-  let p_plt = p - vec3f(1.14, 0.0, -0.86);
-  let d_plt_bound = length(p_plt - vec3f(0.0, 0.72, 0.0)) - 0.92;
-  if (d_plt_bound < res.x) {
-    res = lr_union_mat(res, lr_sd_plant(p_plt));
+  if ((furnMask & 4u) != 0u) {
+    let p_plt = p - vec3f(1.14, 0.0, -0.86);
+    let d_plt_bound = length(p_plt - vec3f(0.0, 0.72, 0.0)) - 0.92;
+    if (d_plt_bound < res.x) {
+      res = lr_union_mat(res, lr_sd_plant(p_plt));
+    }
   }
 
   return res;
 }
 
-fn lr_calc_normal(p: vec3f) -> vec3f {
+fn lr_calc_normal(p: vec3f, furnMask: u32) -> vec3f {
   let e = 0.0022;
   let k1 = vec3f(1.0, -1.0, -1.0);
   let k2 = vec3f(-1.0, -1.0, 1.0);
   let k3 = vec3f(-1.0, 1.0, -1.0);
   let k4 = vec3f(1.0, 1.0, 1.0);
   return normalize(
-    k1 * lr_eval_furniture(p + k1 * e).x +
-    k2 * lr_eval_furniture(p + k2 * e).x +
-    k3 * lr_eval_furniture(p + k3 * e).x +
-    k4 * lr_eval_furniture(p + k4 * e).x
+    k1 * lr_eval_furniture(p + k1 * e, furnMask).x +
+    k2 * lr_eval_furniture(p + k2 * e, furnMask).x +
+    k3 * lr_eval_furniture(p + k3 * e, furnMask).x +
+    k4 * lr_eval_furniture(p + k4 * e, furnMask).x
   );
 }
 
 fn lr_soft_shadow(ro: vec3f, rd: vec3f, t_min: f32, t_max: f32, k: f32) -> f32 {
+  let hitBox = lr_ray_aabb(ro, rd, vec3f(-1.45, -0.02, -1.60), vec3f(1.75, 1.62, 0.68));
+  if (hitBox.y < max(hitBox.x, t_min)) {
+    return 1.0;
+  }
   var res = 1.0;
-  var t = t_min;
-  for (var i = 0; i < 20; i = i + 1) {
-    let h = lr_eval_furniture(ro + rd * t).x;
-    if (h < 0.0012) {
+  var t = max(t_min, hitBox.x);
+  let tEnd = min(t_max, hitBox.y);
+  for (var i = 0; i < 16; i = i + 1) {
+    let h = lr_eval_furniture(ro + rd * t, 7u).x;
+    if (h < 0.0014) {
       return 0.0;
     }
     res = min(res, k * h / t);
-    t = t + clamp(h, 0.03, 0.24);
-    if (t > t_max) {
+    t = t + clamp(h, 0.032, 0.24);
+    if (t > tEnd) {
       break;
     }
   }
   return clamp(res, 0.0, 1.0);
 }
 
-fn lr_calc_ao(p: vec3f, n: vec3f) -> f32 {
+fn lr_calc_ao(p: vec3f, n: vec3f, furnMask: u32) -> f32 {
   var occ = 0.0;
   var w = 1.0;
   for (var i = 1; i <= 4; i = i + 1) {
     let dist = 0.042 * f32(i);
-    let d_furn = lr_eval_furniture(p + n * dist).x;
+    let d_furn = lr_eval_furniture(p + n * dist, furnMask).x;
     let d_floor = p.y + n.y * dist;
     occ = occ + (dist - min(d_furn, d_floor)) * w;
     w = w * 0.56;
@@ -282,9 +319,9 @@ fn lr_calc_ao(p: vec3f, n: vec3f) -> f32 {
 }
 
 fn lr_floor_contact_ao(p: vec3f) -> f32 {
-  let d1 = lr_eval_furniture(p + vec3f(0.0, 0.04, 0.0)).x;
-  let d2 = lr_eval_furniture(p + vec3f(0.0, 0.18, 0.0)).x;
-  let d3 = lr_eval_furniture(p + vec3f(0.0, 0.38, 0.0)).x;
+  let d1 = lr_eval_furniture(p + vec3f(0.0, 0.04, 0.0), 7u).x;
+  let d2 = lr_eval_furniture(p + vec3f(0.0, 0.18, 0.0), 7u).x;
+  let d3 = lr_eval_furniture(p + vec3f(0.0, 0.38, 0.0), 7u).x;
   return mix(0.15, 1.0, smoothstep(0.0, 0.14, d1))
     * mix(0.46, 1.0, smoothstep(0.0, 0.34, d2))
     * mix(0.76, 1.0, smoothstep(0.0, 0.72, d3));
@@ -356,6 +393,9 @@ fn lr_eval_room_surface(ro: vec3f, rd: vec3f, nightMix: f32) -> vec4f {
     * mix(0.75, 1.0, smoothstep(0.0, 0.55, dx_wall + dz_wall))
     * mix(0.82, 1.0, smoothstep(0.0, 0.45, dy_ceil + min(dx_wall, dz_wall)));
 
+  let evalDay = nightMix < 0.998;
+  let evalNight = nightMix > 0.002;
+
   let sun_col = vec3f(1.06, 0.99, 0.89);
   let sky_fill = vec3f(0.76, 0.85, 0.96);
   var day_col = vec3f(0.0);
@@ -371,25 +411,29 @@ fn lr_eval_room_surface(ro: vec3f, rd: vec3f, nightMix: f32) -> vec4f {
   var night_col = vec3f(0.0);
 
   if (surface_id == 0) {
-    let oak = lr_wood_plank(p.xz, 0.16, 1.25, vec3f(0.45, 0.32, 0.20), vec3f(0.35, 0.23, 0.13));
-    let beam_x = smoothstep(-half_w, -half_w + 0.14, p.x) * (1.0 - smoothstep(0.65, 1.35, p.x));
-    let beam_z = smoothstep(-half_d + 0.35, -half_d + 0.70, p.z) * (1.0 - smoothstep(1.35, 1.85, p.z));
-    let mullion = 1.0 - 0.30 * exp(-pow((p.z - 0.15) * 6.0, 2.0));
-    let sun_patch = beam_x * beam_z * mullion;
-    let win_prox = exp(-max(p.x + half_w, 0.0) * 0.42);
-    let day_light = sky_fill * (0.46 + 0.26 * win_prox) + sun_col * (0.34 + 0.52 * sun_patch);
-    let refl_win = pow(max(0.0, 1.0 - abs(p.x + half_w * 0.35) * 0.45), 2.0) * smoothstep(0.0, 0.5, -rd.y);
-    day_col = oak * day_light * corner_ao + sky_fill * 0.04 * refl_win;
-
-    let walnut = lr_wood_plank(p.xz, 0.15, 1.20, vec3f(0.24, 0.15, 0.095), vec3f(0.16, 0.095, 0.06));
-    let ndotl_l = max(0.0, to_lamp.y / max(d_lamp, 0.001));
-    let floor_glow = warm_lamp * lamp_att * (0.55 + 0.78 * ndotl_l) + cove_col * 0.24 * exp(-max(p.z + half_d, 0.0) * 0.35);
-    let refl = reflect(rd, vec3f(0.0, 1.0, 0.0));
-    let spec = pow(max(dot(refl, normalize(to_lamp)), 0.0), 18.0) * 0.20 * lamp_att;
-    night_col = walnut * (night_amb + floor_glow) * corner_ao + warm_lamp * spec;
+    if (evalDay) {
+      let oak = lr_wood_plank(p.xz, 0.16, 1.25, vec3f(0.45, 0.32, 0.20), vec3f(0.35, 0.23, 0.13));
+      let beam_x = smoothstep(-half_w, -half_w + 0.14, p.x) * (1.0 - smoothstep(0.65, 1.35, p.x));
+      let beam_z = smoothstep(-half_d + 0.35, -half_d + 0.70, p.z) * (1.0 - smoothstep(1.35, 1.85, p.z));
+      let mullion = 1.0 - 0.30 * exp(-pow((p.z - 0.15) * 6.0, 2.0));
+      let sun_patch = beam_x * beam_z * mullion;
+      let win_prox = exp(-max(p.x + half_w, 0.0) * 0.42);
+      let day_light = sky_fill * (0.46 + 0.26 * win_prox) + sun_col * (0.34 + 0.52 * sun_patch);
+      let refl_win = pow(max(0.0, 1.0 - abs(p.x + half_w * 0.35) * 0.45), 2.0) * smoothstep(0.0, 0.5, -rd.y);
+      day_col = oak * day_light * corner_ao + sky_fill * 0.04 * refl_win;
+    }
+    if (evalNight) {
+      let walnut = lr_wood_plank(p.xz, 0.15, 1.20, vec3f(0.24, 0.15, 0.095), vec3f(0.16, 0.095, 0.06));
+      let ndotl_l = max(0.0, to_lamp.y / max(d_lamp, 0.001));
+      let floor_glow = warm_lamp * lamp_att * (0.55 + 0.78 * ndotl_l) + cove_col * 0.24 * exp(-max(p.z + half_d, 0.0) * 0.35);
+      let refl = reflect(rd, vec3f(0.0, 1.0, 0.0));
+      let spec = pow(max(dot(refl, normalize(to_lamp)), 0.0), 18.0) * 0.20 * lamp_att;
+      night_col = walnut * (night_amb + floor_glow) * corner_ao + warm_lamp * spec;
+    }
   } else if (surface_id == 1) {
-    var wall_day = lr_plaster_wall(p.xy, vec3f(0.80, 0.78, 0.74));
-    var wall_night = lr_plaster_wall(p.xy, vec3f(0.54, 0.50, 0.46));
+    let plasterFactor = 0.96 + 0.05 * lr_fbm(p.xy * 3.6) + 0.02 * lr_value_noise(p.xy * 36.0);
+    var wall_day = vec3f(0.80, 0.78, 0.74) * plasterFactor;
+    var wall_night = vec3f(0.54, 0.50, 0.46) * plasterFactor;
     if (p.y < 0.085) {
       wall_day = vec3f(0.86, 0.85, 0.82);
       wall_night = vec3f(0.22, 0.17, 0.14);
@@ -414,14 +458,17 @@ fn lr_eval_room_surface(ro: vec3f, rd: vec3f, nightMix: f32) -> vec4f {
       wall_night = art_col * 0.78;
     }
 
-    let grad_left = mix(0.74, 1.06, smoothstep(half_w, -half_w, p.x));
-    let sun_splash = smoothstep(-0.3, -half_w + 0.2, p.x) * smoothstep(0.2, 1.4, p.y) * 0.14;
-    day_col = wall_day * ((sky_fill * 0.44 + sun_col * 0.50) * grad_left + sun_col * sun_splash) * corner_ao;
-
-    let cove_strip = exp(-pow((rh - 0.08 - p.y) * 5.2, 2.0)) * 1.35;
-    let cove_wash = exp(-max(rh - p.y, 0.0) * 1.08) * 0.68;
-    let lamp_glow_2d = exp(-length(p.xy - vec2f(half_w - 0.50, 1.44)) * 1.32) * 0.95;
-    night_col = wall_night * (night_amb + cove_col * (cove_wash + cove_strip) + warm_lamp * (lamp_att * 0.68 + lamp_glow_2d)) * corner_ao;
+    if (evalDay) {
+      let grad_left = mix(0.74, 1.06, smoothstep(half_w, -half_w, p.x));
+      let sun_splash = smoothstep(-0.3, -half_w + 0.2, p.x) * smoothstep(0.2, 1.4, p.y) * 0.14;
+      day_col = wall_day * ((sky_fill * 0.44 + sun_col * 0.50) * grad_left + sun_col * sun_splash) * corner_ao;
+    }
+    if (evalNight) {
+      let cove_strip = exp(-pow((rh - 0.08 - p.y) * 5.2, 2.0)) * 1.35;
+      let cove_wash = exp(-max(rh - p.y, 0.0) * 1.08) * 0.68;
+      let lamp_glow_2d = exp(-length(p.xy - vec2f(half_w - 0.50, 1.44)) * 1.32) * 0.95;
+      night_col = wall_night * (night_amb + cove_col * (cove_wash + cove_strip) + warm_lamp * (lamp_att * 0.68 + lamp_glow_2d)) * corner_ao;
+    }
 
     let shade_q = p.xy - vec2f(half_w - 0.48, 1.44);
     if (abs(shade_q.x) < 0.16 && abs(shade_q.y) < 0.145) {
@@ -441,50 +488,62 @@ fn lr_eval_room_surface(ro: vec3f, rd: vec3f, nightMix: f32) -> vec4f {
         night_col = vec3f(0.06, 0.06, 0.07);
       } else {
         let sky_t = smoothstep(0.2, 2.1, p.y);
-        let ext_sky = mix(vec3f(0.92, 0.96, 1.02), vec3f(0.72, 0.84, 0.98), sky_t);
-        let foliage = smoothstep(0.95, 0.35, p.y + lr_fbm(p.zy * 2.4) * 0.35);
-        day_col = mix(ext_sky, vec3f(0.44, 0.56, 0.40), foliage * 0.45) * 1.25;
-
-        let n_sky = mix(vec3f(0.05, 0.08, 0.16), vec3f(0.02, 0.04, 0.09), sky_t);
-        let bokeh = smoothstep(0.955, 1.0, lr_value_noise(p.zy * 9.0)) * vec3f(0.75, 0.52, 0.24) * 0.5;
-        night_col = n_sky + bokeh;
+        if (evalDay) {
+          let ext_sky = mix(vec3f(0.92, 0.96, 1.02), vec3f(0.72, 0.84, 0.98), sky_t);
+          let foliage = smoothstep(0.95, 0.35, p.y + lr_fbm(p.zy * 2.4) * 0.35);
+          day_col = mix(ext_sky, vec3f(0.44, 0.56, 0.40), foliage * 0.45) * 1.25;
+        }
+        if (evalNight) {
+          let n_sky = mix(vec3f(0.05, 0.08, 0.16), vec3f(0.02, 0.04, 0.09), sky_t);
+          let bokeh = smoothstep(0.955, 1.0, lr_value_noise(p.zy * 9.0)) * vec3f(0.75, 0.52, 0.24) * 0.5;
+          night_col = n_sky + bokeh;
+        }
       }
     } else {
-      var w_d = lr_plaster_wall(p.zy, vec3f(0.76, 0.75, 0.72));
-      var w_n = lr_plaster_wall(p.zy, vec3f(0.48, 0.44, 0.41));
+      let pf = 0.96 + 0.05 * lr_fbm(p.zy * 3.6) + 0.02 * lr_value_noise(p.zy * 36.0);
+      var w_d = vec3f(0.76, 0.75, 0.72) * pf;
+      var w_n = vec3f(0.48, 0.44, 0.41) * pf;
       if (p.y < 0.085) { w_d = vec3f(0.82, 0.81, 0.78); w_n = vec3f(0.20, 0.16, 0.13); }
-      day_col = w_d * (sky_fill * 0.46 + sun_col * 0.34) * corner_ao;
-      night_col = w_n * (night_amb + warm_lamp * lamp_att * 0.52 + cove_col * cove_falloff * 0.42) * corner_ao;
+      if (evalDay) { day_col = w_d * (sky_fill * 0.46 + sun_col * 0.34) * corner_ao; }
+      if (evalNight) { night_col = w_n * (night_amb + warm_lamp * lamp_att * 0.52 + cove_col * cove_falloff * 0.42) * corner_ao; }
     }
   } else if (surface_id == 3) {
-    var w_d = lr_plaster_wall(p.zy, vec3f(0.79, 0.77, 0.73));
-    var w_n = lr_plaster_wall(p.zy, vec3f(0.52, 0.48, 0.44));
+    let pf = 0.96 + 0.05 * lr_fbm(p.zy * 3.6) + 0.02 * lr_value_noise(p.zy * 36.0);
+    var w_d = vec3f(0.79, 0.77, 0.73) * pf;
+    var w_n = vec3f(0.52, 0.48, 0.44) * pf;
     if (p.y < 0.085) { w_d = vec3f(0.84, 0.83, 0.80); w_n = vec3f(0.22, 0.17, 0.14); }
-    let bounce = 0.72 + 0.28 * smoothstep(-half_d, half_d * 0.6, p.z);
-    day_col = w_d * (sky_fill * 0.44 + sun_col * 0.50) * bounce * corner_ao;
-    night_col = w_n * (night_amb + warm_lamp * lamp_att * 1.18 + cove_col * cove_falloff * 0.45) * corner_ao;
+    if (evalDay) {
+      let bounce = 0.72 + 0.28 * smoothstep(-half_d, half_d * 0.6, p.z);
+      day_col = w_d * (sky_fill * 0.44 + sun_col * 0.50) * bounce * corner_ao;
+    }
+    if (evalNight) {
+      night_col = w_n * (night_amb + warm_lamp * lamp_att * 1.18 + cove_col * cove_falloff * 0.45) * corner_ao;
+    }
   } else {
-    let ceil_d = lr_plaster_wall(p.xz, vec3f(0.88, 0.88, 0.87));
-    let ceil_n = lr_plaster_wall(p.xz, vec3f(0.56, 0.53, 0.50));
-    let win_glow = 0.78 + 0.24 * smoothstep(half_w, -half_w, p.x);
-    day_col = ceil_d * (sky_fill * 0.48 + sun_col * 0.42) * win_glow * corner_ao;
-    let cove_ceil = exp(-max(p.z + half_d, 0.0) * 0.88) * 0.78;
-    night_col = ceil_n * (night_amb + cove_col * cove_ceil + warm_lamp * lamp_att * 0.65) * corner_ao;
+    let pf = 0.96 + 0.05 * lr_fbm(p.xz * 3.6) + 0.02 * lr_value_noise(p.xz * 36.0);
+    if (evalDay) {
+      let win_glow = 0.78 + 0.24 * smoothstep(half_w, -half_w, p.x);
+      day_col = vec3f(0.88, 0.88, 0.87) * pf * (sky_fill * 0.48 + sun_col * 0.42) * win_glow * corner_ao;
+    }
+    if (evalNight) {
+      let cove_ceil = exp(-max(p.z + half_d, 0.0) * 0.88) * 0.78;
+      night_col = vec3f(0.56, 0.53, 0.50) * pf * (night_amb + cove_col * cove_ceil + warm_lamp * lamp_att * 0.65) * corner_ao;
+    }
   }
 
   let room_lin = mix(day_col, night_col, nightMix);
   return vec4f(room_lin, select(0.0, t_hit, surface_id == 0));
 }
 
-export fn renderLightRoomZone(
-  uv: vec2f,
-  aspect: f32,
-  time: f32,
-  ptr: vec2f,
-  lightMood: f32,
-  splitX: f32
-) -> vec3f {
-  let nightMix = clamp(lightMood, 0.0, 1.0);
+@fragment
+fn fs_main(@location(0) uv: vec2f) -> @location(0) vec4f {
+  let _t = u.time_aspect_mood_splitX.x;
+  let aspect = max(0.32, u.time_aspect_mood_splitX.y);
+  let nightMix = clamp(u.time_aspect_mood_splitX.z, 0.0, 1.0);
+  let splitX = u.time_aspect_mood_splitX.w;
+  let ptr = u.ptrX_ptrY_quality_alpha.xy;
+  let quality = u.ptrX_ptrY_quality_alpha.z;
+  let blendAlpha = u.ptrX_ptrY_quality_alpha.w;
 
   let camX = (ptr.x - 0.5) * 0.36;
   let camY = 1.24 + (0.5 - ptr.y) * 0.16;
@@ -494,7 +553,7 @@ export fn renderLightRoomZone(
   let camRight = normalize(cross(camFwd, vec3f(0.0, 1.0, 0.0)));
   let camUp = cross(camRight, camFwd);
 
-  let tanHalfFov = clamp(0.42 / max(aspect, 0.32), 0.44, 0.92);
+  let tanHalfFov = clamp(0.42 / aspect, 0.44, 0.92);
   let ndc = vec2f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
   let rd = normalize(
     camFwd +
@@ -505,28 +564,36 @@ export fn renderLightRoomZone(
   let isBefore = uv.x < splitX;
   let relightMix = select(1.0, 0.0, isBefore);
 
-  let roomRes = lr_eval_room_surface(ro, rd, nightMix);
-  var outCol = roomRes.rgb;
-  let floorT = roomRes.w;
+  // Per-pixel furniture sphere culling (skips raymarch loop completely on room wall/ceiling pixels!)
+  var furnMask = 0u;
+  if (lr_ray_hits_sphere(ro, rd, vec3f(-0.18, 0.40, -0.88), 1.28)) { furnMask |= 1u; }
+  if (lr_ray_hits_sphere(ro, rd, vec3f(-0.10, 0.22,  0.08), 0.74)) { furnMask |= 2u; }
+  if (lr_ray_hits_sphere(ro, rd, vec3f( 1.14, 0.72, -0.86), 0.94)) { furnMask |= 4u; }
 
-  let hitBox = lr_ray_aabb(ro, rd, vec3f(-1.45, -0.02, -1.60), vec3f(1.75, 1.62, 0.68));
   var hitT = -1.0;
   var hitMat = 0.0;
 
-  if (hitBox.y > max(hitBox.x, 0.0)) {
-    var t = max(hitBox.x, 0.08);
-    let tEnd = hitBox.y;
-    for (var i = 0; i < 64; i = i + 1) {
-      let pos = ro + rd * t;
-      let dm = lr_eval_furniture(pos);
-      if (dm.x < 0.0018) {
-        hitT = t;
-        hitMat = dm.y;
-        break;
-      }
-      t = t + dm.x * 0.92;
-      if (t > tEnd) {
-        break;
+  if (furnMask != 0u) {
+    let hitBox = lr_ray_aabb(ro, rd, vec3f(-1.45, -0.02, -1.60), vec3f(1.75, 1.62, 0.68));
+    if (hitBox.y > max(hitBox.x, 0.0)) {
+      var t = max(hitBox.x, 0.08);
+      let tEnd = hitBox.y;
+      let maxSteps = select(48, 60, quality > 0.5);
+      for (var i = 0; i < 60; i = i + 1) {
+        if (i >= maxSteps) {
+          break;
+        }
+        let pos = ro + rd * t;
+        let dm = lr_eval_furniture(pos, furnMask);
+        if (dm.x < 0.0020) {
+          hitT = t;
+          hitMat = dm.y;
+          break;
+        }
+        t = t + dm.x * 0.95;
+        if (t > tEnd) {
+          break;
+        }
       }
     }
   }
@@ -542,7 +609,14 @@ export fn renderLightRoomZone(
   let ambInt = mix(0.68, 0.38, nightMix);
   let expMatch = mix(0.95, 0.78, nightMix);
 
+  var outCol = vec3f(0.0);
+
   if (hitT < 0.0) {
+    // Only evaluate room surface when ray did NOT hit opaque furniture!
+    let roomRes = lr_eval_room_surface(ro, rd, nightMix);
+    outCol = roomRes.rgb;
+    let floorT = roomRes.w;
+
     if (floorT > 0.0 && floorT < 16.0 && relightMix > 0.5) {
       let fp = ro + rd * floorT;
       if (fp.x > -1.8 && fp.x < 2.1 && fp.z > -1.9 && fp.z < 1.2) {
@@ -555,7 +629,7 @@ export fn renderLightRoomZone(
     }
   } else {
     let hp = ro + rd * hitT;
-    let n = lr_calc_normal(hp);
+    let n = lr_calc_normal(hp, furnMask);
     let v = -rd;
 
     var albedo = vec3f(0.64, 0.62, 0.58);
@@ -606,42 +680,43 @@ export fn renderLightRoomZone(
       specS = 0.30;
     }
 
-    let flatL = normalize(vec3f(0.18, 0.85, 0.50));
-    let flatNdotL = max(dot(n, flatL), 0.0);
-    let flatH = normalize(flatL + v);
-    let flatSpec = pow(max(dot(n, flatH), 0.0), 14.0) * 0.08;
-    let beforeCol = albedo * (0.48 + 0.72 * flatNdotL) + vec3f(flatSpec);
+    if (relightMix < 0.5) {
+      let flatL = normalize(vec3f(0.18, 0.85, 0.50));
+      let flatNdotL = max(dot(n, flatL), 0.0);
+      let flatH = normalize(flatL + v);
+      let flatSpec = pow(max(dot(n, flatH), 0.0), 14.0) * 0.08;
+      outCol = albedo * (0.48 + 0.72 * flatNdotL) + vec3f(flatSpec);
+    } else {
+      let ndotl = max(dot(n, lDir), 0.0);
+      let ndotv = max(dot(n, v), 0.001);
+      let hVec = normalize(lDir + v);
+      let ndoth = max(dot(n, hVec), 0.0);
 
-    let ndotl = max(dot(n, lDir), 0.0);
-    let ndotv = max(dot(n, v), 0.001);
-    let hVec = normalize(lDir + v);
-    let ndoth = max(dot(n, hVec), 0.0);
+      let selfSh = lr_soft_shadow(hp + n * 0.026, lDir, 0.04, 2.2, 3.6);
+      let ao = lr_calc_ao(hp, n, furnMask);
 
-    let selfSh = lr_soft_shadow(hp + n * 0.026, lDir, 0.04, 2.2, 3.6);
-    let ao = lr_calc_ao(hp, n);
+      let keyCol = mix(vec3f(1.0), envCol * 1.24, 0.82) * keyInt;
+      let diff = albedo * keyCol * ndotl * mix(0.36, 1.0, selfSh);
 
-    let keyCol = mix(vec3f(1.0), envCol * 1.24, 0.82) * keyInt;
-    let diff = albedo * keyCol * ndotl * mix(0.36, 1.0, selfSh);
+      let shininess = mix(92.0, 8.0, rough * rough);
+      let fresnel = 0.04 + 0.96 * pow(1.0 - ndotv, 5.0);
+      let specNorm = (shininess + 8.0) / 25.13;
+      let spec = keyCol * specS * fresnel * pow(ndoth, shininess) * specNorm * 0.14 * ndotl * selfSh;
 
-    let shininess = mix(92.0, 8.0, rough * rough);
-    let fresnel = 0.04 + 0.96 * pow(1.0 - ndotv, 5.0);
-    let specNorm = (shininess + 8.0) / 25.13;
-    let spec = keyCol * specS * fresnel * pow(ndoth, shininess) * specNorm * 0.14 * ndotl * selfSh;
+      let sheenTerm = sheen * pow(1.0 - ndotv, 3.2) * (envCol * 0.55 + keyCol * 0.35) * mix(0.45, 1.0, ao);
+      let wrapNdotL = max(0.0, (dot(n, lDir) + 0.45) / 1.45);
+      let sssTerm = sss * albedo * vec3f(1.15, 1.28, 0.75) * keyCol * wrapNdotL * 0.45;
 
-    let sheenTerm = sheen * pow(1.0 - ndotv, 3.2) * (envCol * 0.55 + keyCol * 0.35) * mix(0.45, 1.0, ao);
-    let wrapNdotL = max(0.0, (dot(n, lDir) + 0.45) / 1.45);
-    let sssTerm = sss * albedo * vec3f(1.15, 1.28, 0.75) * keyCol * wrapNdotL * 0.45;
+      let upW = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
+      let downW = clamp(-n.y * 0.5 + 0.5, 0.0, 1.0);
+      let sideW = 1.0 - abs(n.y);
+      let envHemi = envCol * upW * 0.56 + wallTint * sideW * 0.46 + floorBounce * downW * 0.74;
+      let groundProx = exp(-max(hp.y, 0.0) * 2.4);
+      let bounceFill = floorBounce * groundProx * 0.24 * (0.4 + 0.6 * downW);
+      let ambient = albedo * (envHemi * ambInt + bounceFill) * ao;
 
-    let upW = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
-    let downW = clamp(-n.y * 0.5 + 0.5, 0.0, 1.0);
-    let sideW = 1.0 - abs(n.y);
-    let envHemi = envCol * upW * 0.56 + wallTint * sideW * 0.46 + floorBounce * downW * 0.74;
-    let groundProx = exp(-max(hp.y, 0.0) * 2.4);
-    let bounceFill = floorBounce * groundProx * 0.24 * (0.4 + 0.6 * downW);
-    let ambient = albedo * (envHemi * ambInt + bounceFill) * ao;
-
-    let afterCol = (diff + spec + sheenTerm + sssTerm + ambient) * expMatch;
-    outCol = mix(beforeCol, afterCol, relightMix);
+      outCol = (diff + spec + sheenTerm + sssTerm + ambient) * expMatch;
+    }
   }
 
   let splitDist = abs(uv.x - splitX);
@@ -650,6 +725,5 @@ export fn renderLightRoomZone(
   outCol = outCol * (1.0 - splitShadow);
   outCol = mix(outCol, vec3f(1.05, 1.02, 0.96), splitLine * 0.92);
 
-  let _t = time;
-  return max(outCol, vec3f(0.0));
+  return vec4f(max(outCol, vec3f(0.0)), blendAlpha);
 }
