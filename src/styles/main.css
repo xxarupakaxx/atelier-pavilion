@@ -757,6 +757,31 @@ body {
   color: #94a3b8;
 }
 
+.fallback-actions {
+  margin: 0 0 14px;
+}
+
+.fallback-retry-btn {
+  appearance: none;
+  width: 100%;
+  padding: 11px 14px;
+  border-radius: 4px;
+  background: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(125, 211, 252, 0.45);
+  color: #e0f2fe;
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 650;
+  letter-spacing: 0.16em;
+  cursor: pointer;
+  transition: background 150ms ease, border-color 150ms ease;
+}
+
+.fallback-retry-btn:hover {
+  background: rgba(56, 189, 248, 0.24);
+  border-color: rgba(186, 230, 253, 0.85);
+}
+
 .fallback-browsers {
   list-style: none;
   margin: 0;

@@ -3,7 +3,7 @@ import {
   draw,
   effect,
   frameLoop,
-  init,
+  initFromDevice,
   sampler,
   storage,
   surface,
@@ -19,24 +19,61 @@ import {
 } from "vgpu";
 import particlesSimShader from "../shaders/particles-sim.wgsl";
 import particlesRenderShader from "../shaders/particles-render.wgsl";
-import pavilionWorldShader from "../shaders/pavilion-world.wgsl";
+import zonePrismShader from "../shaders/zone-prism.wgsl";
+import zoneHallShader from "../shaders/zone-hall.wgsl";
+import zoneOceanShader from "../shaders/zone-ocean.wgsl";
+import zoneSurgeShader from "../shaders/zone-surge.wgsl";
+import zoneShatterShader from "../shaders/zone-shatter.wgsl";
+import zoneAfterglowShader from "../shaders/zone-afterglow.wgsl";
+import zoneLightroomShader from "../shaders/zone-lightroom.wgsl";
 import bloomBlurShader from "../shaders/bloom-blur.wgsl";
 import compositeShader from "../shaders/composite.wgsl";
+import type { ZoneId } from "../data/pavilion.ts";
 import type { PavilionSnapshot } from "../state/pavilion-store.ts";
 
-export const PARTICLE_COUNT = 32768;
+export const DESKTOP_PARTICLE_COUNT = 32768;
+export const MOBILE_PARTICLE_COUNT = 12288;
 const WORKGROUP_SIZE = 128;
 const PARTICLE_STRIDE_FLOATS = 8; // 32 bytes per particle
 
-function createInitialParticleData(aspect: number): Float32Array<ArrayBuffer> {
-  const data = new Float32Array(PARTICLE_COUNT * PARTICLE_STRIDE_FLOATS);
+type ZonePipelineKey = ZoneId | "shatter";
+
+interface WebGpuDeviceLike {
+  readonly features: { has(feature: string): boolean };
+  readonly limits: { readonly maxTextureDimension2D?: number };
+  readonly queue: unknown;
+  readonly lost: Promise<{ readonly message?: string; readonly reason?: string }>;
+  destroy(): void;
+}
+
+interface WebGpuAdapterLike {
+  readonly features: { has(feature: string): boolean };
+  requestDevice(desc?: { readonly requiredFeatures?: readonly string[] }): Promise<WebGpuDeviceLike>;
+}
+
+interface WebGpuEntry {
+  requestAdapter(opts?: { readonly powerPreference?: "low-power" | "high-performance" }): Promise<WebGpuAdapterLike | null>;
+}
+
+const ZONE_SHADERS: Record<ZonePipelineKey, typeof zonePrismShader> = {
+  prism: zonePrismShader,
+  hall: zoneHallShader,
+  ocean: zoneOceanShader,
+  surge: zoneSurgeShader,
+  shatter: zoneShatterShader,
+  afterglow: zoneAfterglowShader,
+  lightroom: zoneLightroomShader,
+};
+
+function createInitialParticleData(count: number, aspect: number): Float32Array<ArrayBuffer> {
+  const data = new Float32Array(count * PARTICLE_STRIDE_FLOATS);
   let seed = 2026;
   const nextRand = () => {
     seed = (seed * 1664525 + 1013904223) >>> 0;
     return seed / 4294967296;
   };
 
-  for (let i = 0; i < PARTICLE_COUNT; i += 1) {
+  for (let i = 0; i < count; i += 1) {
     const base = i * PARTICLE_STRIDE_FLOATS;
     const ang = nextRand() * Math.PI * 2;
     const radius = 0.12 + Math.pow(nextRand(), 0.72) * 1.45;
@@ -59,34 +96,102 @@ export interface PavilionGpuStats {
   readonly height: number;
 }
 
+export interface PavilionGpuMetrics {
+  readonly hdrFormat: "rg11b10ufloat" | "rgba16float";
+  readonly canvasSize: readonly [number, number];
+  readonly hdrSize: readonly [number, number];
+  readonly bloomSize: readonly [number, number];
+  readonly drsScale: number;
+  readonly maxParticles: number;
+  readonly activeParticles: number;
+  readonly gpuPasses: number;
+  readonly fps: number;
+  readonly emaFrameMs: number;
+  readonly offscreenVramBytes: number;
+  readonly particleBufferBytes: number;
+  readonly compiledZones: readonly string[];
+  readonly isCompactTouch: boolean;
+  readonly initMs: number;
+}
+
+export interface PavilionGpuCreateOptions {
+  readonly onDeviceLost?: (reason: string) => void;
+}
+
 export class PavilionGpuEngine {
   private readonly gpu: Gpu;
+  private readonly rawDevice: WebGpuDeviceLike;
   private readonly surf: Surface;
   private readonly samp: ReturnType<typeof sampler>;
   private readonly particleBuf: StorageBuffer;
   private readonly simCompute: Compute;
-  private readonly worldFx: Effect;
   private readonly particleDraw: Draw;
   private readonly bloomHFx: Effect;
   private readonly bloomVFx: Effect;
   private readonly compFx: Effect;
 
+  private readonly zoneEffects = new Map<ZonePipelineKey, Effect>();
+  private readonly zoneCompilePromises = new Map<ZonePipelineKey, Promise<void>>();
+  private readonly compiledZones = new Set<ZonePipelineKey>();
+  private readonly idleTimers: number[] = [];
+
+  private readonly hdrFormat: "rg11b10ufloat" | "rgba16float";
+  private readonly hdrBytesPerPixel: number;
+  private readonly isCompactTouch: boolean;
+  private readonly maxParticles: number;
+  private readonly qualityScalar: number;
+  private initMs: number;
+
   private hdrTarget: Target;
   private bloomA: Target;
   private bloomB: Target;
+  private bloomDummy: Target;
   private loopHandle: FrameLoopHandle | null = null;
+  private particlesReady = false;
+  private disposed = false;
 
-  private width: number;
-  private height: number;
+  private canvasWidth: number;
+  private canvasHeight: number;
+  private hdrWidth: number;
+  private hdrHeight: number;
+  private bloomWidth: number;
+  private bloomHeight: number;
+
+  // Dynamic resolution guard (keeps mobile & throttled GPUs smooth without stutter/crash)
+  private drsScale = 1.0;
+  private emaFrameMs = 16.6;
+  private slowStreak = 0;
+  private fastStreak = 0;
+  private frameCounter = 0;
+  private lastDrsAdjustMs = 0;
+
   private fps = 60;
   private lastPerfMs = 0;
   private fpsSmooth = 60;
+  private lastActiveParticles = 0;
+  private lastGpuPasses = 0;
 
-  private constructor(gpu: Gpu, surf: Surface, width: number, height: number) {
+  private constructor(
+    gpu: Gpu,
+    rawDevice: WebGpuDeviceLike,
+    surf: Surface,
+    canvasWidth: number,
+    canvasHeight: number,
+    hdrFormat: "rg11b10ufloat" | "rgba16float",
+    isCompactTouch: boolean,
+    initMs: number
+  ) {
     this.gpu = gpu;
+    this.rawDevice = rawDevice;
     this.surf = surf;
-    this.width = width;
-    this.height = height;
+    this.canvasWidth = canvasWidth;
+    this.canvasHeight = canvasHeight;
+    this.hdrFormat = hdrFormat;
+    this.hdrBytesPerPixel = hdrFormat === "rg11b10ufloat" ? 4 : 8;
+    this.isCompactTouch = isCompactTouch;
+    this.maxParticles = isCompactTouch ? MOBILE_PARTICLE_COUNT : DESKTOP_PARTICLE_COUNT;
+    this.qualityScalar = isCompactTouch ? 0.0 : 1.0;
+    this.initMs = initMs;
 
     this.samp = sampler(gpu, {
       minFilter: "linear",
@@ -95,50 +200,170 @@ export class PavilionGpuEngine {
       addressModeV: "clamp-to-edge",
     });
 
-    const aspect = width / Math.max(1, height);
-    this.particleBuf = storage(gpu, PARTICLE_COUNT * PARTICLE_STRIDE_FLOATS * 4, {
+    const aspect = canvasWidth / Math.max(1, canvasHeight);
+    this.particleBuf = storage(gpu, this.maxParticles * PARTICLE_STRIDE_FLOATS * 4, {
       access: "read-write",
     });
-    this.particleBuf.write(createInitialParticleData(aspect));
+    this.particleBuf.write(createInitialParticleData(this.maxParticles, aspect));
 
-    this.hdrTarget = target(gpu, { size: [width, height], format: "rgba16float" });
-    this.bloomA = target(gpu, {
-      size: [Math.max(64, Math.round(width / 4)), Math.max(64, Math.round(height / 4))],
-      format: "rgba16float",
-    });
-    this.bloomB = target(gpu, {
-      size: [Math.max(64, Math.round(width / 4)), Math.max(64, Math.round(height / 4))],
-      format: "rgba16float",
-    });
+    const [hw, hh] = this.computeHdrSize(canvasWidth, canvasHeight, this.drsScale);
+    this.hdrWidth = hw;
+    this.hdrHeight = hh;
+    this.bloomWidth = Math.max(48, Math.round(hw / 6));
+    this.bloomHeight = Math.max(48, Math.round(hh / 6));
 
-    this.simCompute = compute(gpu, particlesSimShader, { label: "pavilion-sim-32k" });
-    this.worldFx = effect(gpu, pavilionWorldShader, { label: "pavilion-world" });
+    this.hdrTarget = target(gpu, { size: [hw, hh], format: hdrFormat });
+    this.bloomA = target(gpu, { size: [this.bloomWidth, this.bloomHeight], format: hdrFormat });
+    this.bloomB = target(gpu, { size: [this.bloomWidth, this.bloomHeight], format: hdrFormat });
+    this.bloomDummy = target(gpu, { size: [2, 2], format: hdrFormat });
+
+    this.simCompute = compute(gpu, particlesSimShader, { label: "pavilion-sim" });
     this.particleDraw = draw(gpu, {
       shader: particlesRenderShader,
       vertices: 6,
-      instances: PARTICLE_COUNT,
+      instances: this.maxParticles,
       blend: "additive",
-      label: "pavilion-particles-32k",
+      label: "pavilion-particles",
     });
     this.bloomHFx = effect(gpu, bloomBlurShader, { label: "pavilion-bloom-h" });
     this.bloomVFx = effect(gpu, bloomBlurShader, { label: "pavilion-bloom-v" });
     this.compFx = effect(gpu, compositeShader, { label: "pavilion-composite" });
+
+    // Create ONLY the lightweight startup PRISM zone pipeline (370 lines vs 3,201-line uber-shader!)
+    this.getOrCreateZone("prism");
   }
 
-  static async create(canvas: HTMLCanvasElement): Promise<PavilionGpuEngine> {
-    if (typeof navigator === "undefined" || !("gpu" in navigator)) {
+  private computeHdrSize(cw: number, ch: number, drs: number): [number, number] {
+    const maxPixels = this.isCompactTouch ? 520_000 : 2_350_000;
+    const rawPixels = Math.max(1, cw * ch);
+    const budgetScale = rawPixels > maxPixels ? Math.sqrt(maxPixels / rawPixels) : 1.0;
+    const effScale = Math.max(0.45, Math.min(1.0, budgetScale * drs));
+    const maxDim = Math.min(this.rawDevice.limits.maxTextureDimension2D || 4096, 4096);
+    const hw = Math.min(maxDim, Math.max(240, Math.round(cw * effScale)));
+    const hh = Math.min(maxDim, Math.max(180, Math.round(ch * effScale)));
+    return [hw, hh];
+  }
+
+  private getOrCreateZone(key: ZonePipelineKey): Effect {
+    let fx = this.zoneEffects.get(key);
+    if (!fx) {
+      fx = effect(this.gpu, ZONE_SHADERS[key], {
+        blend: "alpha",
+        label: `pavilion-zone-${key}`,
+      });
+      this.zoneEffects.set(key, fx);
+    }
+    return fx;
+  }
+
+  /**
+   * Asynchronously compiles a zone's standalone pipeline via WebGPU createRenderPipelineAsync
+   * so mobile Safari/Metal never suffers a main-thread compile freeze or memory spike.
+   */
+  precompileZone(key: ZonePipelineKey): Promise<void> {
+    if (this.disposed || this.compiledZones.has(key)) {
+      return Promise.resolve();
+    }
+    const existing = this.zoneCompilePromises.get(key);
+    if (existing) {
+      return existing;
+    }
+    const fx = this.getOrCreateZone(key);
+    const promise = fx
+      .compile(this.hdrTarget)
+      .then(() => {
+        if (!this.disposed) {
+          this.compiledZones.add(key);
+        }
+      })
+      .catch((err) => {
+        console.error(`[vgpu] async compile failed for zone ${key}:`, err);
+      });
+    this.zoneCompilePromises.set(key, promise);
+    return promise;
+  }
+
+  private scheduleIdlePrecompiles(): void {
+    // Stagger background compilation of remaining 6 lightweight zone shaders one-by-one
+    // after 1st PRISM frame is safely painted, preventing mobile Metal memory spikes.
+    const queue: ZonePipelineKey[] = ["hall", "surge", "shatter", "ocean", "afterglow", "lightroom"];
+    let idx = 0;
+    const step = () => {
+      if (this.disposed || idx >= queue.length) return;
+      const key = queue[idx++];
+      void this.precompileZone(key).finally(() => {
+        if (!this.disposed && idx < queue.length) {
+          const t = window.setTimeout(step, this.isCompactTouch ? 420 : 180);
+          this.idleTimers.push(t);
+        }
+      });
+    };
+    const firstTimer = window.setTimeout(step, this.isCompactTouch ? 650 : 280);
+    this.idleTimers.push(firstTimer);
+  }
+
+  static async create(
+    canvas: HTMLCanvasElement,
+    opts: PavilionGpuCreateOptions = {}
+  ): Promise<PavilionGpuEngine> {
+    const t0 = performance.now();
+    const navGpu = (typeof navigator !== "undefined" ? (navigator as Navigator & { gpu?: WebGpuEntry }).gpu : undefined);
+    if (!navGpu) {
       throw new Error("WebGPU is not supported in this browser.");
     }
-
-    const gpu = await init({ powerPreference: "high-performance", label: "atelier-pavilion" });
-    gpu.onError((err) => {
-      console.error("[vgpu]", err);
-    });
 
     const isCompactTouch =
       typeof window !== "undefined" &&
       (window.matchMedia?.("(pointer: coarse)").matches ||
         Math.min(window.innerWidth, window.innerHeight) <= 820);
+
+    // Safe adapter acquisition: avoid forcing high-performance on mobile Safari/iOS WebGPU
+    let adapter: WebGpuAdapterLike | null = null;
+    if (isCompactTouch) {
+      adapter =
+        (await navGpu.requestAdapter()) ??
+        (await navGpu.requestAdapter({ powerPreference: "low-power" }));
+    } else {
+      adapter =
+        (await navGpu.requestAdapter({ powerPreference: "high-performance" })) ??
+        (await navGpu.requestAdapter());
+    }
+    if (!adapter) {
+      throw new Error("No compatible WebGPU adapter found on this device.");
+    }
+
+    // Use compact 32-bit HDR (rg11b10ufloat) when renderable — cuts offscreen VRAM & bandwidth 50%!
+    const supportsRg11 = adapter.features.has("rg11b10ufloat-renderable");
+    const requiredFeatures: string[] = supportsRg11 ? ["rg11b10ufloat-renderable"] : [];
+    const hdrFormat: "rg11b10ufloat" | "rgba16float" = supportsRg11
+      ? "rg11b10ufloat"
+      : "rgba16float";
+
+    let rawDevice: WebGpuDeviceLike;
+    try {
+      rawDevice = await adapter.requestDevice(
+        requiredFeatures.length > 0 ? { requiredFeatures } : undefined
+      );
+    } catch {
+      // Retry without optional features if device creation rejects them
+      rawDevice = await adapter.requestDevice();
+    }
+
+    const effectiveFormat: "rg11b10ufloat" | "rgba16float" = rawDevice.features.has(
+      "rg11b10ufloat-renderable"
+    )
+      ? hdrFormat
+      : "rgba16float";
+
+    const gpu = await initFromDevice(rawDevice as Parameters<typeof initFromDevice>[0]);
+    let loggedErrors = 0;
+    gpu.onError((err) => {
+      loggedErrors += 1;
+      if (loggedErrors <= 8) {
+        console.error("[vgpu]", err);
+      }
+    });
+
     const dpr = Math.min(window.devicePixelRatio || 1, isCompactTouch ? 1.5 : 2);
     const width = Math.max(320, Math.round(canvas.clientWidth * dpr));
     const height = Math.max(240, Math.round(canvas.clientHeight * dpr));
@@ -146,7 +371,49 @@ export class PavilionGpuEngine {
     canvas.height = height;
 
     const surf = surface(gpu, canvas, { dpr });
-    const engine = new PavilionGpuEngine(gpu, surf, width, height);
+    const engine = new PavilionGpuEngine(
+      gpu,
+      rawDevice,
+      surf,
+      width,
+      height,
+      effectiveFormat,
+      isCompactTouch,
+      0
+    );
+
+    // Subscribe to WebGPU device.lost for safe recovery UI on mobile Safari backgrounding / GPU reset
+    void gpu.lost.then((info) => {
+      if (engine.disposed) return;
+      engine.loopHandle?.stop();
+      engine.loopHandle = null;
+      const reason = info?.message || info?.reason || "WebGPU context was lost.";
+      opts.onDeviceLost?.(reason);
+    });
+
+    // Compile ONLY the tiny startup pipelines in parallel via createRenderPipelineAsync!
+    await Promise.all([
+      engine.precompileZone("prism"),
+      engine.bloomHFx.compile(engine.bloomA),
+      engine.bloomVFx.compile(engine.bloomB),
+      engine.compFx.compile(engine.surf),
+    ]);
+
+    // Compile particle pipelines asynchronously without blocking frame 1
+    void Promise.all([
+      engine.simCompute.compile(),
+      engine.particleDraw.compile(engine.hdrTarget),
+    ])
+      .then(() => {
+        if (!engine.disposed) {
+          engine.particlesReady = true;
+        }
+      })
+      .catch((err) => {
+        console.error("[vgpu] particle async compile failed:", err);
+      });
+
+    engine.initMs = +(performance.now() - t0).toFixed(1);
 
     surf.onResize(({ width: nextW, height: nextH }) => {
       engine.handleResize(nextW, nextH);
@@ -155,43 +422,138 @@ export class PavilionGpuEngine {
     return engine;
   }
 
-  private handleResize(nextW: number, nextH: number): void {
-    if (nextW < 64 || nextH < 64) return;
-    if (nextW === this.width && nextH === this.height) return;
-    this.width = nextW;
-    this.height = nextH;
+  private resizeOffscreenTargets(): void {
+    const [hw, hh] = this.computeHdrSize(this.canvasWidth, this.canvasHeight, this.drsScale);
+    if (hw === this.hdrWidth && hh === this.hdrHeight) return;
+    this.hdrWidth = hw;
+    this.hdrHeight = hh;
+    this.bloomWidth = Math.max(48, Math.round(hw / 6));
+    this.bloomHeight = Math.max(48, Math.round(hh / 6));
 
-    this.hdrTarget.resize([nextW, nextH]);
-    this.bloomA.resize([
-      Math.max(64, Math.round(nextW / 4)),
-      Math.max(64, Math.round(nextH / 4)),
-    ]);
-    this.bloomB.resize([
-      Math.max(64, Math.round(nextW / 4)),
-      Math.max(64, Math.round(nextH / 4)),
-    ]);
+    this.hdrTarget.resize([hw, hh]);
+    this.bloomA.resize([this.bloomWidth, this.bloomHeight]);
+    this.bloomB.resize([this.bloomWidth, this.bloomHeight]);
+  }
+
+  private handleResize(nextW: number, nextH: number): void {
+    if (this.disposed || nextW < 64 || nextH < 64) return;
+    if (nextW === this.canvasWidth && nextH === this.canvasHeight) return;
+    this.canvasWidth = nextW;
+    this.canvasHeight = nextH;
+    this.resizeOffscreenTargets();
+  }
+
+  private updateDynamicResolution(rawFrameMs: number, now: number): void {
+    this.frameCounter += 1;
+    // Ignore initial warmup frames and background-tab resume spikes
+    if (this.frameCounter < 24 || rawFrameMs > 180) return;
+
+    this.emaFrameMs += (rawFrameMs - this.emaFrameMs) * 0.12;
+
+    if (this.emaFrameMs > 24.0) {
+      this.slowStreak += 1;
+      this.fastStreak = 0;
+      if (this.slowStreak >= 18 && this.drsScale > 0.62 && now - this.lastDrsAdjustMs > 1200) {
+        this.drsScale = Math.max(0.62, +(this.drsScale - 0.10).toFixed(2));
+        this.slowStreak = 0;
+        this.lastDrsAdjustMs = now;
+        this.resizeOffscreenTargets();
+      }
+    } else if (this.emaFrameMs < 14.0) {
+      this.fastStreak += 1;
+      this.slowStreak = 0;
+      if (this.fastStreak >= 50 && this.drsScale < 1.0 && now - this.lastDrsAdjustMs > 2000) {
+        this.drsScale = Math.min(1.0, +(this.drsScale + 0.08).toFixed(2));
+        this.fastStreak = 0;
+        this.lastDrsAdjustMs = now;
+        this.resizeOffscreenTargets();
+      }
+    } else {
+      this.slowStreak = Math.max(0, this.slowStreak - 1);
+      this.fastStreak = Math.max(0, this.fastStreak - 1);
+    }
+  }
+
+  private computeActiveParticles(snap: PavilionSnapshot): number {
+    const [wHall, wOcean, wSurge, wAfterglow] = snap.zoneWeights0;
+    const [wLightRoom, shatter] = snap.zoneWeights1;
+    const wPrism = snap.prismWeight;
+    const isShatter = shatter > 0.06 && shatter < 0.99;
+
+    // Skip Compute + Particle Draw completely in LIGHT ROOM (particles are invisible!)
+    if (wLightRoom > 0.985) {
+      return 0;
+    }
+    if (wSurge > 0.05 || wOcean > 0.05 || isShatter) {
+      return this.maxParticles;
+    }
+    if (wAfterglow > 0.05) {
+      return this.isCompactTouch ? 3072 : 6144;
+    }
+    if (wPrism > 0.05) {
+      return this.isCompactTouch ? 2048 : 4096;
+    }
+    if (wHall > 0.05) {
+      return this.isCompactTouch ? 1536 : 2560;
+    }
+    return 0;
+  }
+
+  getMetrics(): PavilionGpuMetrics {
+    const offscreenVramBytes =
+      this.hdrWidth * this.hdrHeight * this.hdrBytesPerPixel +
+      this.bloomWidth * this.bloomHeight * this.hdrBytesPerPixel * 2;
+    return {
+      hdrFormat: this.hdrFormat,
+      canvasSize: [this.canvasWidth, this.canvasHeight],
+      hdrSize: [this.hdrWidth, this.hdrHeight],
+      bloomSize: [this.bloomWidth, this.bloomHeight],
+      drsScale: this.drsScale,
+      maxParticles: this.maxParticles,
+      activeParticles: this.lastActiveParticles,
+      gpuPasses: this.lastGpuPasses,
+      fps: this.fps,
+      emaFrameMs: +this.emaFrameMs.toFixed(2),
+      offscreenVramBytes,
+      particleBufferBytes: this.maxParticles * PARTICLE_STRIDE_FLOATS * 4,
+      compiledZones: Array.from(this.compiledZones),
+      isCompactTouch: this.isCompactTouch,
+      initMs: this.initMs,
+    };
   }
 
   start(onTick: (dt: number, stats: PavilionGpuStats) => PavilionSnapshot): void {
     this.lastPerfMs = performance.now();
+    this.scheduleIdlePrecompiles();
 
     this.loopHandle = frameLoop(this.gpu, (f) => {
       const now = performance.now();
-      const dt = Math.min(0.05, Math.max(0.001, (now - this.lastPerfMs) / 1000));
+      const rawMs = Math.max(1.0, now - this.lastPerfMs);
+      const dt = Math.min(0.05, rawMs / 1000);
       this.lastPerfMs = now;
+
+      this.updateDynamicResolution(rawMs, now);
 
       const instFps = 1 / dt;
       this.fpsSmooth += (instFps - this.fpsSmooth) * 0.08;
       this.fps = Math.round(this.fpsSmooth);
 
       const snap = onTick(dt, {
-        particleCount: PARTICLE_COUNT,
+        particleCount: this.lastActiveParticles,
         fps: this.fps,
-        width: this.width,
-        height: this.height,
+        width: this.hdrWidth,
+        height: this.hdrHeight,
       });
 
-      const aspect = this.width / Math.max(1, this.height);
+      // Kick off async compilation for any pending transition target zone immediately
+      if (snap.pendingZone) {
+        void this.precompileZone(snap.pendingZone);
+        if (snap.pendingZone === "surge") {
+          void this.precompileZone("shatter");
+        }
+      }
+
+      const aspect = this.canvasWidth / Math.max(1, this.canvasHeight);
       const ptrWorldX = (snap.pointerX - 0.5) * 2.0 * aspect;
       const ptrWorldY = (0.5 - snap.pointerY) * 2.0;
       const ptrWorldVx = snap.pointerVx * 2.0 * aspect;
@@ -226,89 +588,184 @@ export class PavilionGpuEngine {
         snap.prismAlign,
       ];
 
-      // 1. Update 32,768-particle Compute Shader
-      this.simCompute.set({
-        particles: this.particleBuf,
-        u: {
-          time_dt_speed_aspect: [snap.time, snap.dt, snap.speed, aspect],
-          zoneWeights0: [wHall, wOcean, wSurge, wAfterglow],
-          zoneWeights1: [wLightRoom, shatter, overdrive, wPrism],
-          prismParams: prismVec,
-          pointer: [ptrWorldX, ptrWorldY, ptrWorldVx, ptrWorldVy],
-          pulse0: toWorldPulse(snap.pulses[0]),
-          pulse1: toWorldPulse(snap.pulses[1]),
-          target0: toWorldTarget(0),
-          target1: toWorldTarget(1),
-          target2: toWorldTarget(2),
-          target3: toWorldTarget(3),
-          target4: toWorldTarget(4),
-          target5: toWorldTarget(5),
-        },
-      });
+      // 1. Determine active zones & bind only their tiny standalone zone shaders
+      const isShatter = shatter > 0.002 && shatter < 0.995;
+      const activeZoneDraws: Effect[] = [];
 
-      // 2. Update Master Pavilion World Shader
-      this.worldFx.set({
-        u: {
-          time_aspect_fov_speed: [snap.time, aspect, snap.fov, snap.speed],
-          camPos_yaw: [snap.camPos[0], snap.camPos[1], snap.camPos[2], snap.camYaw],
-          camPitch_roomMood_splitX_unused: [snap.camPitch, snap.roomMood, snap.roomSplitX, 0.0],
-          zoneWeights0: [wHall, wOcean, wSurge, wAfterglow],
-          zoneWeights1: [wLightRoom, shatter, hoverIdx, overdrive],
-          prismParams: prismVec,
-          pointer: [snap.pointerX, snap.pointerY, snap.pointerVx, snap.pointerVy],
-          pulse0: [snap.pulses[0].x, snap.pulses[0].y, snap.pulses[0].radius, snap.pulses[0].force],
-          pulse1: [snap.pulses[1].x, snap.pulses[1].y, snap.pulses[1].radius, snap.pulses[1].force],
-          target0: toUvTarget(0),
-          target1: toUvTarget(1),
-          target2: toUvTarget(2),
-          target3: toUvTarget(3),
-          target4: toUvTarget(4),
-          target5: toUvTarget(5),
-        },
-      });
+      if (isShatter) {
+        const fx = this.getOrCreateZone("shatter");
+        fx.set({
+          u: {
+            time_aspect_speed_shatter: [snap.time, aspect, snap.speed, shatter],
+            overdrive_alpha_unused: [overdrive, 1.0, 0.0, 0.0],
+            pointer: [snap.pointerX, snap.pointerY, snap.pointerVx, snap.pointerVy],
+            pulse0: [snap.pulses[0].x, snap.pulses[0].y, snap.pulses[0].radius, snap.pulses[0].force],
+            pulse1: [snap.pulses[1].x, snap.pulses[1].y, snap.pulses[1].radius, snap.pulses[1].force],
+            target0: toUvTarget(0),
+            target1: toUvTarget(1),
+            target2: toUvTarget(2),
+            target3: toUvTarget(3),
+            target4: toUvTarget(4),
+            target5: toUvTarget(5),
+          },
+        });
+        this.compiledZones.add("shatter");
+        activeZoneDraws.push(fx);
+      } else {
+        const weighted: Array<{ key: ZoneId; w: number }> = [];
+        if (wPrism > 0.002) weighted.push({ key: "prism", w: wPrism });
+        if (wHall > 0.002) weighted.push({ key: "hall", w: wHall });
+        if (wOcean > 0.002) weighted.push({ key: "ocean", w: wOcean });
+        if (wSurge > 0.002) weighted.push({ key: "surge", w: wSurge });
+        if (wAfterglow > 0.002) weighted.push({ key: "afterglow", w: wAfterglow });
+        if (wLightRoom > 0.002) weighted.push({ key: "lightroom", w: wLightRoom });
 
-      // 3. Update 32,768-particle instanced renderer
-      this.particleDraw.set({
-        particles: this.particleBuf,
-        u: {
-          time_aspect_fov_speed: [snap.time, aspect, snap.fov, snap.speed],
-          zoneWeights0: [wHall, wOcean, wSurge, wAfterglow],
-          zoneWeights1: [wLightRoom, shatter, overdrive, 0.0],
-          prismParams: prismVec,
-          pointer: [ptrWorldX, ptrWorldY, ptrWorldVx, ptrWorldVy],
-        },
-      });
+        if (weighted.length === 0) {
+          weighted.push({ key: snap.activeZone, w: 1.0 });
+        }
 
-      // 4. Adaptive HDR Bloom (strictly suppresses whiteout in MAIN HALL, Shatter, LIGHT ROOM & aligned PRISM)
+        let accumW = 0;
+        for (const item of weighted) {
+          accumW += item.w;
+          const alpha = accumW > 0 ? item.w / accumW : 1.0;
+          const fx = this.getOrCreateZone(item.key);
+          this.compiledZones.add(item.key);
+
+          if (item.key === "prism") {
+            fx.set({
+              u: {
+                time_aspect_align_alpha: [snap.time, aspect, snap.prismAlign, alpha],
+                yaw_pitch_quality_unused: [snap.prismYaw, snap.prismPitch, this.qualityScalar, 0.0],
+                pulse0: [snap.pulses[0].x, snap.pulses[0].y, snap.pulses[0].radius, snap.pulses[0].force],
+              },
+            });
+          } else if (item.key === "hall") {
+            fx.set({
+              u: {
+                time_aspect_fov_alpha: [snap.time, aspect, snap.fov, alpha],
+                camPos_yaw: [snap.camPos[0], snap.camPos[1], snap.camPos[2], snap.camYaw],
+                camPitch_hover_quality_unused: [snap.camPitch, hoverIdx, this.qualityScalar, 0.0],
+              },
+            });
+          } else if (item.key === "ocean") {
+            fx.set({
+              u: {
+                time_aspect_quality_alpha: [snap.time, aspect, this.qualityScalar, alpha],
+                camPos_yaw: [snap.camPos[0], snap.camPos[1], snap.camPos[2], snap.camYaw],
+                camPitch_ptrX_ptrY_unused: [snap.camPitch, snap.pointerX, snap.pointerY, 0.0],
+                pulse0: [snap.pulses[0].x, snap.pulses[0].y, snap.pulses[0].radius, snap.pulses[0].force],
+                pulse1: [snap.pulses[1].x, snap.pulses[1].y, snap.pulses[1].radius, snap.pulses[1].force],
+              },
+            });
+          } else if (item.key === "surge") {
+            fx.set({
+              u: {
+                time_aspect_overdrive_alpha: [snap.time, aspect, overdrive, alpha],
+                pointer: [snap.pointerX, snap.pointerY, snap.pointerVx, snap.pointerVy],
+                pulse0: [snap.pulses[0].x, snap.pulses[0].y, snap.pulses[0].radius, snap.pulses[0].force],
+                pulse1: [snap.pulses[1].x, snap.pulses[1].y, snap.pulses[1].radius, snap.pulses[1].force],
+                target0: toUvTarget(0),
+                target1: toUvTarget(1),
+                target2: toUvTarget(2),
+                target3: toUvTarget(3),
+                target4: toUvTarget(4),
+                target5: toUvTarget(5),
+              },
+            });
+          } else if (item.key === "afterglow") {
+            fx.set({
+              u: {
+                time_aspect_quality_alpha: [snap.time, aspect, this.qualityScalar, alpha],
+                pointer: [snap.pointerX, snap.pointerY, snap.pointerVx, snap.pointerVy],
+                pulse0: [snap.pulses[0].x, snap.pulses[0].y, snap.pulses[0].radius, snap.pulses[0].force],
+                pulse1: [snap.pulses[1].x, snap.pulses[1].y, snap.pulses[1].radius, snap.pulses[1].force],
+              },
+            });
+          } else {
+            fx.set({
+              u: {
+                time_aspect_mood_splitX: [snap.time, aspect, snap.roomMood, snap.roomSplitX],
+                ptrX_ptrY_quality_alpha: [snap.pointerX, snap.pointerY, this.qualityScalar, alpha],
+              },
+            });
+          }
+          activeZoneDraws.push(fx);
+        }
+      }
+
+      // 2. Skip Compute + Particle Draw completely when unused (e.g. LIGHT ROOM) or before async particle compile settles
+      const activeParticles = this.particlesReady ? this.computeActiveParticles(snap) : 0;
+      this.lastActiveParticles = activeParticles;
+
+      if (activeParticles > 0) {
+        const sizeBoost =
+          this.isCompactTouch && (wOcean > 0.05 || wSurge > 0.05 || isShatter) ? 1.24 : 1.0;
+
+        this.simCompute.set({
+          particles: this.particleBuf,
+          u: {
+            time_dt_speed_aspect: [snap.time, snap.dt, snap.speed, aspect],
+            zoneWeights0: [wHall, wOcean, wSurge, wAfterglow],
+            zoneWeights1: [wLightRoom, shatter, overdrive, wPrism],
+            prismParams: prismVec,
+            pointer: [ptrWorldX, ptrWorldY, ptrWorldVx, ptrWorldVy],
+            pulse0: toWorldPulse(snap.pulses[0]),
+            pulse1: toWorldPulse(snap.pulses[1]),
+            target0: toWorldTarget(0),
+            target1: toWorldTarget(1),
+            target2: toWorldTarget(2),
+            target3: toWorldTarget(3),
+            target4: toWorldTarget(4),
+            target5: toWorldTarget(5),
+          },
+        });
+
+        this.particleDraw.set({
+          particles: this.particleBuf,
+          u: {
+            time_aspect_fov_speed: [snap.time, aspect, snap.fov, snap.speed],
+            zoneWeights0: [wHall, wOcean, wSurge, wAfterglow],
+            zoneWeights1: [wLightRoom, shatter, overdrive, sizeBoost],
+            prismParams: prismVec,
+            pointer: [ptrWorldX, ptrWorldY, ptrWorldVx, ptrWorldVy],
+          },
+        });
+      }
+
+      // 3. Adaptive HDR Bloom (completely skipped in LIGHT ROOM where bloomAmt < 0.012!)
       const shardSuppress = shatter > 0.004 && shatter < 0.96 ? 1.0 - shatter * 0.40 : 0.0;
       const prismAlignedSuppress = wPrism * snap.prismAlign * 0.85;
       const brightSuppress = Math.max(snap.lightMode, shardSuppress, wLightRoom * 0.94, prismAlignedSuppress);
       const bloomThreshold = 0.80 + brightSuppress * 0.78;
       const anamorphic =
         (1.0 - brightSuppress) * (0.28 + wSurge * 0.28 + wOcean * 0.16 + wPrism * 0.22 + overdrive * 0.26);
-
-      this.bloomHFx.set({
-        srcTex: this.hdrTarget,
-        samp: this.samp,
-        u: {
-          texel_dir: [this.hdrTarget.texelSize[0], this.hdrTarget.texelSize[1], 1.0, 0.0],
-          threshold_knee_anamorphic_mode: [bloomThreshold, 0.28, anamorphic, 0.0],
-        },
-      });
-
-      this.bloomVFx.set({
-        srcTex: this.bloomA,
-        samp: this.samp,
-        u: {
-          texel_dir: [this.bloomA.texelSize[0], this.bloomA.texelSize[1], 0.0, 1.0],
-          threshold_knee_anamorphic_mode: [0.0, 0.0, 0.0, 1.0],
-        },
-      });
-
-      // 5. Final Film Composite
-      const bloomAmt =
+      const rawBloomAmt =
         (0.42 * (1.0 - brightSuppress * 0.80) + wSurge * overdrive * 0.14 + wOcean * 0.08 + wPrism * (1.0 - snap.prismAlign) * 0.12) *
         (1.0 - wLightRoom * 0.68);
+      const runBloom = rawBloomAmt >= 0.018 && wLightRoom < 0.92;
+      const bloomAmt = runBloom ? rawBloomAmt : 0.0;
+
+      if (runBloom) {
+        this.bloomHFx.set({
+          srcTex: this.hdrTarget,
+          samp: this.samp,
+          u: {
+            texel_dir: [this.hdrTarget.texelSize[0] * 1.4, this.hdrTarget.texelSize[1] * 1.4, 1.0, 0.0],
+            threshold_knee_anamorphic_mode: [bloomThreshold, 0.28, anamorphic, 0.0],
+          },
+        });
+
+        this.bloomVFx.set({
+          srcTex: this.bloomA,
+          samp: this.samp,
+          u: {
+            texel_dir: [this.bloomA.texelSize[0], this.bloomA.texelSize[1], 0.0, 1.0],
+            threshold_knee_anamorphic_mode: [0.0, 0.0, 0.0, 1.0],
+          },
+        });
+      }
+
+      // 4. Final Film Composite
       const chromaScale =
         (1.0 - wLightRoom * 0.98) *
         (1.0 - wHall * 0.85) *
@@ -318,7 +775,7 @@ export class PavilionGpuEngine {
 
       this.compFx.set({
         sceneTex: this.hdrTarget,
-        bloomTex: this.bloomB,
+        bloomTex: runBloom ? this.bloomB : this.bloomDummy,
         samp: this.samp,
         u: {
           time_aspect_bloom_chroma: [snap.time, aspect, bloomAmt, chromaScale],
@@ -334,20 +791,51 @@ export class PavilionGpuEngine {
         },
       });
 
-      f.computePass((cp) => {
-        cp.dispatch(this.simCompute, PARTICLE_COUNT / WORKGROUP_SIZE);
+      // 5. Submit minimal GPU pass sequence (merged World+Particles into ONE TBDR tile pass!)
+      let passes = 0;
+      if (activeParticles > 0) {
+        f.computePass((cp) => {
+          cp.dispatch(this.simCompute, Math.ceil(activeParticles / WORKGROUP_SIZE));
+        });
+        passes += 1;
+      }
+
+      f.pass(this.hdrTarget, (p) => {
+        for (const zfx of activeZoneDraws) {
+          p.draw(zfx);
+        }
+        if (activeParticles > 0) {
+          p.draw(this.particleDraw, { instances: activeParticles });
+        }
       });
-      f.pass(this.hdrTarget, this.worldFx);
-      f.pass({ target: this.hdrTarget, clear: false }, this.particleDraw);
-      f.pass(this.bloomA, this.bloomHFx);
-      f.pass(this.bloomB, this.bloomVFx);
+      passes += 1;
+
+      if (runBloom) {
+        f.pass(this.bloomA, this.bloomHFx);
+        f.pass(this.bloomB, this.bloomVFx);
+        passes += 2;
+      }
+
       f.pass(this.surf, this.compFx);
+      passes += 1;
+      this.lastGpuPasses = passes;
     });
   }
 
   dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    for (const t of this.idleTimers) {
+      window.clearTimeout(t);
+    }
+    this.idleTimers.length = 0;
     this.loopHandle?.stop();
     this.loopHandle = null;
     this.gpu.dispose();
+    try {
+      this.rawDevice.destroy();
+    } catch {
+      // Ignore already-destroyed device
+    }
   }
 }

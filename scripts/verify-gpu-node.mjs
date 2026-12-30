@@ -69,7 +69,7 @@ function pixelStats(rgba) {
     sumR += r;
     sumG += g;
     sumB += b;
-    sumL += 0.2126 * r + 0.7152 * g + 0.722 * 0 + 0.0722 * b;
+    sumL += 0.2126 * r + 0.7152 * g + 0.0722 * b;
     if (r + g + b > 6) nonBlack += 1;
   }
   return {
@@ -133,6 +133,7 @@ const EMPTY_TARGETS = [
 const SCENES = [
   {
     name: "v2-01-prism-scattered",
+    zone: "prism",
     camPos: [0.0, 1.62, 5.15],
     camYaw: 0.0,
     camPitch: -0.02,
@@ -148,9 +149,11 @@ const SCENES = [
     splitX: 0.44,
     pulse0: [0.5, 0.5, 0, 0],
     targets: EMPTY_TARGETS,
+    activeParticles: 4096,
   },
   {
     name: "v2-02-prism-aligned",
+    zone: "prism",
     camPos: [0.0, 1.62, 5.15],
     camYaw: 0.0,
     camPitch: -0.02,
@@ -166,9 +169,11 @@ const SCENES = [
     splitX: 0.44,
     pulse0: [0.5, 0.5, 0, 0],
     targets: EMPTY_TARGETS,
+    activeParticles: 4096,
   },
   {
     name: "v2-03-main-hall",
+    zone: "hall",
     camPos: [0.0, 1.62, 5.15],
     camYaw: 0.0,
     camPitch: -0.02,
@@ -184,9 +189,11 @@ const SCENES = [
     splitX: 0.44,
     pulse0: [0.5, 0.5, 0, 0],
     targets: EMPTY_TARGETS,
+    activeParticles: 2560,
   },
   {
     name: "v2-04-ocean-ecosystem",
+    zone: "ocean",
     camPos: [0.0, 0.20, 0.92],
     camYaw: 0.0,
     camPitch: 0.01,
@@ -202,9 +209,11 @@ const SCENES = [
     splitX: 0.44,
     pulse0: [0.48, 0.48, 0.18, 0.85],
     targets: EMPTY_TARGETS,
+    activeParticles: PARTICLE_COUNT,
   },
   {
     name: "v2-05-32k-surge",
+    zone: "surge",
     camPos: [0.0, 1.62, 5.15],
     camYaw: 0.0,
     camPitch: -0.02,
@@ -227,6 +236,27 @@ const SCENES = [
       [0.50, 0.28, 0.95, 0.1],
       [0.5, 0.5, 0, 0],
     ],
+    activeParticles: PARTICLE_COUNT,
+  },
+  {
+    name: "v2-06-lightroom",
+    zone: "lightroom",
+    camPos: [0.0, 1.62, 5.15],
+    camYaw: 0.0,
+    camPitch: -0.02,
+    zoneWeights0: [0, 0, 0, 0],
+    zoneWeights1: [1, 0, -1, 0],
+    prismParams: [0, 0, 0, 0],
+    lightMode: 0.0,
+    shatter: 0.0,
+    overdrive: 0.0,
+    speed: 0.16,
+    fov: 1.06,
+    roomMood: 1.0,
+    splitX: 0.44,
+    pulse0: [0.5, 0.5, 0, 0],
+    targets: EMPTY_TARGETS,
+    activeParticles: 0,
   },
 ];
 
@@ -235,10 +265,24 @@ async function main() {
   const height = 320;
   const aspect = width / height;
 
-  const [simSrc, renderSrc, worldSrc, bloomSrc, compSrc] = await Promise.all([
+  const [
+    simSrc,
+    renderSrc,
+    prismSrc,
+    hallSrc,
+    oceanSrc,
+    surgeSrc,
+    lightroomSrc,
+    bloomSrc,
+    compSrc,
+  ] = await Promise.all([
     loadPrepared("src/shaders/particles-sim.wgsl"),
     loadPrepared("src/shaders/particles-render.wgsl"),
-    loadPrepared("src/shaders/pavilion-world.wgsl"),
+    loadPrepared("src/shaders/zone-prism.wgsl"),
+    loadPrepared("src/shaders/zone-hall.wgsl"),
+    loadPrepared("src/shaders/zone-ocean.wgsl"),
+    loadPrepared("src/shaders/zone-surge.wgsl"),
+    loadPrepared("src/shaders/zone-lightroom.wgsl"),
     loadPrepared("src/shaders/bloom-blur.wgsl"),
     loadPrepared("src/shaders/composite.wgsl"),
   ]);
@@ -256,13 +300,22 @@ async function main() {
     const particleBuf = storage(gpu, PARTICLE_COUNT * STRIDE * 4, { access: "read-write" });
     particleBuf.write(initialParticles);
 
+    const bw = Math.max(48, Math.round(width / 6));
+    const bh = Math.max(48, Math.round(height / 6));
     const hdrTarget = target(gpu, { size: [width, height], format: "rgba16float" });
-    const bloomA = target(gpu, { size: [width / 4, height / 4], format: "rgba16float" });
-    const bloomB = target(gpu, { size: [width / 4, height / 4], format: "rgba16float" });
+    const bloomA = target(gpu, { size: [bw, bh], format: "rgba16float" });
+    const bloomB = target(gpu, { size: [bw, bh], format: "rgba16float" });
+    const bloomDummy = target(gpu, { size: [2, 2], format: "rgba16float" });
     const outTarget = target(gpu, { size: [width, height], format: "rgba8unorm" });
 
     const simCompute = compute(gpu, simSrc, { label: "node-sim-32k" });
-    const worldFx = effect(gpu, worldSrc, { label: "node-pavilion-world" });
+    const zoneFx = {
+      prism: effect(gpu, prismSrc, { blend: "alpha", label: "node-zone-prism" }),
+      hall: effect(gpu, hallSrc, { blend: "alpha", label: "node-zone-hall" }),
+      ocean: effect(gpu, oceanSrc, { blend: "alpha", label: "node-zone-ocean" }),
+      surge: effect(gpu, surgeSrc, { blend: "alpha", label: "node-zone-surge" }),
+      lightroom: effect(gpu, lightroomSrc, { blend: "alpha", label: "node-zone-lightroom" }),
+    };
     const particleDraw = draw(gpu, {
       shader: renderSrc,
       vertices: 6,
@@ -342,7 +395,7 @@ async function main() {
       nonFiniteValues: nanCount,
     };
 
-    // 2. Render & verify all 5 target v2 scenes through full 6-pass GPU pipeline
+    // 2. Render & verify all scenes through the split zone + merged pass GPU pipeline
     const sceneStats = {};
     const sceneBuffers = {};
     const time = 2.4;
@@ -350,65 +403,97 @@ async function main() {
     for (const c of SCENES) {
       const [wHall, wOcean, wSurge, wAfterglow] = c.zoneWeights0;
       const [wLightRoom, shatter, hoverIdx, overdrive] = c.zoneWeights1;
-      const [wPrism, , , prismAlign] = c.prismParams;
+      const [wPrism, prismYaw, prismPitch, prismAlign] = c.prismParams;
       const worldTargets = c.targets.map(([x, y, hp, flash]) =>
         hp > 0 ? [(x - 0.5) * 2 * aspect, (0.5 - y) * 2, hp, flash] : [0, 0, 0, 0]
       );
 
-      simCompute.set({
-        particles: particleBuf,
-        u: {
-          time_dt_speed_aspect: [time, 0.016, c.speed, aspect],
-          zoneWeights0: [wHall, wOcean, wSurge, wAfterglow],
-          zoneWeights1: [wLightRoom, shatter, overdrive, wPrism],
-          prismParams: c.prismParams,
-          pointer: [0.18, -0.06, 0.35, 0.1],
-          pulse0: [
-            (c.pulse0[0] - 0.5) * 2 * aspect,
-            (0.5 - c.pulse0[1]) * 2,
-            c.pulse0[2] * 2,
-            c.pulse0[3],
-          ],
-          pulse1: [0, 0, 0, 0],
-          target0: worldTargets[0],
-          target1: worldTargets[1],
-          target2: worldTargets[2],
-          target3: worldTargets[3],
-          target4: worldTargets[4],
-          target5: worldTargets[5],
-        },
-      });
+      const activeFx = zoneFx[c.zone];
+      if (c.zone === "prism") {
+        activeFx.set({
+          u: {
+            time_aspect_align_alpha: [time, aspect, prismAlign, 1.0],
+            yaw_pitch_quality_unused: [prismYaw, prismPitch, 1.0, 0.0],
+            pulse0: c.pulse0,
+          },
+        });
+      } else if (c.zone === "hall") {
+        activeFx.set({
+          u: {
+            time_aspect_fov_alpha: [time, aspect, c.fov, 1.0],
+            camPos_yaw: [c.camPos[0], c.camPos[1], c.camPos[2], c.camYaw],
+            camPitch_hover_quality_unused: [c.camPitch, hoverIdx, 1.0, 0.0],
+          },
+        });
+      } else if (c.zone === "ocean") {
+        activeFx.set({
+          u: {
+            time_aspect_quality_alpha: [time, aspect, 1.0, 1.0],
+            camPos_yaw: [c.camPos[0], c.camPos[1], c.camPos[2], c.camYaw],
+            camPitch_ptrX_ptrY_unused: [c.camPitch, 0.52, 0.50, 0.0],
+            pulse0: c.pulse0,
+            pulse1: [0.5, 0.5, 0, 0],
+          },
+        });
+      } else if (c.zone === "surge") {
+        activeFx.set({
+          u: {
+            time_aspect_overdrive_alpha: [time, aspect, overdrive, 1.0],
+            pointer: [0.52, 0.50, 0.08, -0.02],
+            pulse0: c.pulse0,
+            pulse1: [0.5, 0.5, 0, 0],
+            target0: c.targets[0],
+            target1: c.targets[1],
+            target2: c.targets[2],
+            target3: c.targets[3],
+            target4: c.targets[4],
+            target5: c.targets[5],
+          },
+        });
+      } else {
+        activeFx.set({
+          u: {
+            time_aspect_mood_splitX: [time, aspect, c.roomMood, c.splitX],
+            ptrX_ptrY_quality_alpha: [0.52, 0.50, 1.0, 1.0],
+          },
+        });
+      }
 
-      worldFx.set({
-        u: {
-          time_aspect_fov_speed: [time, aspect, c.fov, c.speed],
-          camPos_yaw: [c.camPos[0], c.camPos[1], c.camPos[2], c.camYaw],
-          camPitch_roomMood_splitX_unused: [c.camPitch, c.roomMood, c.splitX, 0.0],
-          zoneWeights0: [wHall, wOcean, wSurge, wAfterglow],
-          zoneWeights1: [wLightRoom, shatter, hoverIdx, overdrive],
-          prismParams: c.prismParams,
-          pointer: [0.52, 0.50, 0.08, -0.02],
-          pulse0: c.pulse0,
-          pulse1: [0.5, 0.5, 0, 0],
-          target0: c.targets[0],
-          target1: c.targets[1],
-          target2: c.targets[2],
-          target3: c.targets[3],
-          target4: c.targets[4],
-          target5: c.targets[5],
-        },
-      });
-
-      particleDraw.set({
-        particles: particleBuf,
-        u: {
-          time_aspect_fov_speed: [time, aspect, c.fov, c.speed],
-          zoneWeights0: [wHall, wOcean, wSurge, wAfterglow],
-          zoneWeights1: [wLightRoom, shatter, overdrive, 0],
-          prismParams: c.prismParams,
-          pointer: [0.18, -0.06, 0.35, 0.1],
-        },
-      });
+      if (c.activeParticles > 0) {
+        simCompute.set({
+          particles: particleBuf,
+          u: {
+            time_dt_speed_aspect: [time, 0.016, c.speed, aspect],
+            zoneWeights0: [wHall, wOcean, wSurge, wAfterglow],
+            zoneWeights1: [wLightRoom, shatter, overdrive, wPrism],
+            prismParams: c.prismParams,
+            pointer: [0.18, -0.06, 0.35, 0.1],
+            pulse0: [
+              (c.pulse0[0] - 0.5) * 2 * aspect,
+              (0.5 - c.pulse0[1]) * 2,
+              c.pulse0[2] * 2,
+              c.pulse0[3],
+            ],
+            pulse1: [0, 0, 0, 0],
+            target0: worldTargets[0],
+            target1: worldTargets[1],
+            target2: worldTargets[2],
+            target3: worldTargets[3],
+            target4: worldTargets[4],
+            target5: worldTargets[5],
+          },
+        });
+        particleDraw.set({
+          particles: particleBuf,
+          u: {
+            time_aspect_fov_speed: [time, aspect, c.fov, c.speed],
+            zoneWeights0: [wHall, wOcean, wSurge, wAfterglow],
+            zoneWeights1: [wLightRoom, shatter, overdrive, 1.0],
+            prismParams: c.prismParams,
+            pointer: [0.18, -0.06, 0.35, 0.1],
+          },
+        });
+      }
 
       const shardSuppress = shatter > 0.004 && shatter < 0.96 ? 1.0 - shatter * 0.40 : 0.0;
       const prismAlignedSuppress = wPrism * prismAlign * 0.85;
@@ -416,9 +501,11 @@ async function main() {
       const bloomThreshold = 0.80 + brightSuppress * 0.78;
       const anamorphic =
         (1.0 - brightSuppress) * (0.28 + wSurge * 0.28 + wOcean * 0.16 + wPrism * 0.22 + overdrive * 0.26);
-      const bloomAmt =
+      const rawBloomAmt =
         (0.42 * (1.0 - brightSuppress * 0.80) + wSurge * overdrive * 0.14 + wOcean * 0.08 + wPrism * (1.0 - prismAlign) * 0.12) *
         (1.0 - wLightRoom * 0.68);
+      const runBloom = rawBloomAmt >= 0.018 && wLightRoom < 0.92;
+      const bloomAmt = runBloom ? rawBloomAmt : 0.0;
       const chromaScale =
         (1.0 - wLightRoom * 0.98) *
         (1.0 - wHall * 0.85) *
@@ -426,25 +513,27 @@ async function main() {
         (shatter > 0.008 && shatter < 0.96 ? 0.45 : 0.88);
       const prismColorMode = wPrism * Math.min(1.0, Math.max(0.0, (prismAlign - 0.35) / 0.65));
 
-      bloomHFx.set({
-        srcTex: hdrTarget,
-        samp,
-        u: {
-          texel_dir: [hdrTarget.texelSize[0], hdrTarget.texelSize[1], 1.0, 0.0],
-          threshold_knee_anamorphic_mode: [bloomThreshold, 0.28, anamorphic, 0.0],
-        },
-      });
-      bloomVFx.set({
-        srcTex: bloomA,
-        samp,
-        u: {
-          texel_dir: [bloomA.texelSize[0], bloomA.texelSize[1], 0.0, 1.0],
-          threshold_knee_anamorphic_mode: [0.0, 0.0, 0.0, 1.0],
-        },
-      });
+      if (runBloom) {
+        bloomHFx.set({
+          srcTex: hdrTarget,
+          samp,
+          u: {
+            texel_dir: [hdrTarget.texelSize[0] * 1.4, hdrTarget.texelSize[1] * 1.4, 1.0, 0.0],
+            threshold_knee_anamorphic_mode: [bloomThreshold, 0.28, anamorphic, 0.0],
+          },
+        });
+        bloomVFx.set({
+          srcTex: bloomA,
+          samp,
+          u: {
+            texel_dir: [bloomA.texelSize[0], bloomA.texelSize[1], 0.0, 1.0],
+            threshold_knee_anamorphic_mode: [0.0, 0.0, 0.0, 1.0],
+          },
+        });
+      }
       compFx.set({
         sceneTex: hdrTarget,
-        bloomTex: bloomB,
+        bloomTex: runBloom ? bloomB : bloomDummy,
         samp,
         u: {
           time_aspect_bloom_chroma: [time, aspect, bloomAmt, chromaScale],
@@ -456,11 +545,19 @@ async function main() {
       });
 
       frame(gpu, (f) => {
-        f.computePass((cp) => cp.dispatch(simCompute, PARTICLE_COUNT / WORKGROUP_SIZE));
-        f.pass(hdrTarget, worldFx);
-        f.pass({ target: hdrTarget, clear: false }, particleDraw);
-        f.pass(bloomA, bloomHFx);
-        f.pass(bloomB, bloomVFx);
+        if (c.activeParticles > 0) {
+          f.computePass((cp) => cp.dispatch(simCompute, Math.ceil(c.activeParticles / WORKGROUP_SIZE)));
+        }
+        f.pass(hdrTarget, (p) => {
+          p.draw(activeFx);
+          if (c.activeParticles > 0) {
+            p.draw(particleDraw, { instances: c.activeParticles });
+          }
+        });
+        if (runBloom) {
+          f.pass(bloomA, bloomHFx);
+          f.pass(bloomB, bloomVFx);
+        }
         f.pass(outTarget, compFx);
       });
 
@@ -491,6 +588,10 @@ async function main() {
       ocean_vs_surge: meanAbsDiff(
         sceneBuffers["v2-04-ocean-ecosystem"],
         sceneBuffers["v2-05-32k-surge"]
+      ),
+      surge_vs_lightroom: meanAbsDiff(
+        sceneBuffers["v2-05-32k-surge"],
+        sceneBuffers["v2-06-lightroom"]
       ),
     };
 

@@ -1,7 +1,7 @@
 import "./styles/main.css";
 import { CREATOR_INFO, type ExhibitId } from "./data/pavilion.ts";
 import { PavilionAudio } from "./engine/audio.ts";
-import { PavilionGpuEngine } from "./engine/pavilion-gpu.ts";
+import { PavilionGpuEngine, type PavilionGpuMetrics } from "./engine/pavilion-gpu.ts";
 import { PavilionStore, type PavilionSnapshot } from "./state/pavilion-store.ts";
 import { PavilionHud } from "./ui/pavilion-hud.ts";
 
@@ -9,6 +9,7 @@ declare global {
   interface Window {
     __PAVILION__?: {
       getSnapshot: () => PavilionSnapshot | null;
+      getMetrics: () => PavilionGpuMetrics | null;
       enterZone: (zone: ExhibitId, immediate?: boolean) => void;
       returnToHall: (immediate?: boolean) => void;
       toggleMap: (open?: boolean) => void;
@@ -27,12 +28,26 @@ function escapeHtml(raw: string): string {
     .replaceAll('"', "&quot;");
 }
 
-function showFallback(reason: string): void {
+function showFallback(reason: string, opts: { isDeviceLost?: boolean; canRetry?: boolean } = {}): void {
   const el = document.getElementById("fallback-root");
   const hud = document.getElementById("hud-root");
   if (hud) hud.hidden = true;
   if (!el) return;
   el.hidden = false;
+
+  const leadJa = opts.isDeviceLost
+    ? `端末の省電力制御や GPU リセットにより <strong>WebGPU</strong> セッションが一時中断されました。再試行ボタンまたはページ再読み込みで再開できます。`
+    : `この空間パビリオンは、リアルタイム WGSL 3D レイマーチングと Compute 粒子を描画するため <strong>WebGPU</strong> 対応ブラウザが必要です。`;
+  const leadEn = opts.isDeviceLost
+    ? `The WebGPU context was interrupted by the device GPU or OS memory manager. Tap retry below to re-initialize the pavilion.`
+    : `This interactive 3D digital art pavilion runs pure WebGPU shaders. Please visit from a supported browser to enter the space:`;
+
+  const retryBlock = opts.canRetry
+    ? `<div class="fallback-actions">
+        <button type="button" class="fallback-retry-btn" data-role="fallback-retry">再接続 · RETRY WEBGPU ↻</button>
+      </div>`
+    : "";
+
   el.innerHTML = `
     <main class="fallback-card" role="main" aria-label="Yoshiki Atelier Pavilion WebGPU notice and creator profile">
       <div class="fallback-top">
@@ -56,13 +71,9 @@ function showFallback(reason: string): void {
       <div class="fallback-rgb-rule" aria-hidden="true"></div>
 
       <section class="fallback-notice">
-        <p class="fallback-lead">
-          この空間パビリオンは、リアルタイム WGSL 3D レイマーチングと 32,768 Compute 粒子を描画するため
-          <strong>WebGPU</strong> 対応ブラウザが必要です。
-        </p>
-        <p class="fallback-sub">
-          This interactive 3D digital art pavilion runs pure WebGPU shaders. Please visit from a supported browser to enter the space:
-        </p>
+        <p class="fallback-lead">${leadJa}</p>
+        <p class="fallback-sub">${leadEn}</p>
+        ${retryBlock}
         <ul class="fallback-browsers">
           <li><span>iOS / iPadOS</span><strong>Safari 26+ (iOS 26)</strong></li>
           <li><span>macOS / Windows</span><strong>Chrome · Edge · Safari 26+</strong></li>
@@ -105,6 +116,13 @@ function showFallback(reason: string): void {
       </footer>
     </main>
   `;
+
+  const retryBtn = el.querySelector<HTMLButtonElement>("[data-role='fallback-retry']");
+  if (retryBtn) {
+    retryBtn.addEventListener("click", () => {
+      window.location.reload();
+    });
+  }
 }
 
 async function bootstrap(): Promise<void> {
@@ -117,10 +135,24 @@ async function bootstrap(): Promise<void> {
   const audio = new PavilionAudio();
   const store = new PavilionStore(audio);
   let latestSnap: PavilionSnapshot | null = null;
+  let engineRef: PavilionGpuEngine | null = null;
+
+  const enterZoneSafe = (zone: ExhibitId, immediate?: boolean) => {
+    void engineRef?.precompileZone(zone);
+    if (zone === "surge") {
+      void engineRef?.precompileZone("shatter");
+    }
+    store.enterZone(zone, immediate);
+  };
+
+  const returnToHallSafe = (immediate?: boolean) => {
+    void engineRef?.precompileZone("hall");
+    store.returnToHall(immediate);
+  };
 
   const hud = new PavilionHud(hudRoot, {
-    onEnterZone: (zone) => store.enterZone(zone),
-    onReturnHall: () => store.returnToHall(),
+    onEnterZone: (zone) => enterZoneSafe(zone),
+    onReturnHall: () => returnToHallSafe(),
     onToggleMap: () => store.toggleMap(),
     onToggleSound: () => store.toggleSound(),
     onToggleRoomLight: () => store.toggleRoomLight(),
@@ -130,20 +162,32 @@ async function bootstrap(): Promise<void> {
 
   window.__PAVILION__ = {
     getSnapshot: () => latestSnap,
-    enterZone: (zone, immediate) => store.enterZone(zone, immediate),
-    returnToHall: (immediate) => store.returnToHall(immediate),
+    getMetrics: () => engineRef?.getMetrics() ?? null,
+    enterZone: (zone, immediate) => enterZoneSafe(zone, immediate),
+    returnToHall: (immediate) => returnToHallSafe(immediate),
     toggleMap: (open) => store.toggleMap(open),
     toggleRoomLight: () => store.toggleRoomLight(),
-    setDebugShatter: (amount) => store.setDebugShatter(amount),
+    setDebugShatter: (amount) => {
+      if (amount !== null) {
+        void engineRef?.precompileZone("shatter");
+      }
+      store.setDebugShatter(amount);
+    },
     setPrismAngle: (yaw, pitch) => store.setPrismAngle(yaw, pitch),
   };
 
   let engine: PavilionGpuEngine;
   try {
-    engine = await PavilionGpuEngine.create(canvas);
+    engine = await PavilionGpuEngine.create(canvas, {
+      onDeviceLost: (reason) => {
+        showFallback(reason, { isDeviceLost: true, canRetry: true });
+      },
+    });
+    engineRef = engine;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    showFallback(msg);
+    const hasGpuApi = typeof navigator !== "undefined" && "gpu" in navigator && Boolean(navigator.gpu);
+    showFallback(msg, { isDeviceLost: false, canRetry: hasGpuApi });
     return;
   }
 
@@ -203,7 +247,7 @@ async function bootstrap(): Promise<void> {
       if (latestSnap?.mapOpen) {
         store.toggleMap(false);
       } else if (latestSnap && latestSnap.activeZone !== "hall") {
-        store.returnToHall();
+        returnToHallSafe();
       }
       return;
     }
@@ -236,7 +280,6 @@ async function bootstrap(): Promise<void> {
     const snap = store.tick(dt, window.innerWidth, window.innerHeight);
     latestSnap = snap;
     hud.update(snap);
-    // Subtle cursor affordance when hovering a 3D portal or aligned prism icon
     if (snap.activeZone === "hall" && snap.hoverPortalIdx >= 0) {
       canvas.style.cursor = "pointer";
     } else if (snap.activeZone === "prism" && snap.prismAligned) {
